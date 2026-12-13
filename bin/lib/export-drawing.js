@@ -89,19 +89,30 @@ function parsePageLength(flag, raw, { allowZero }) {
  * (`--stroke-width`, `--margin`, millimetres on paper).
  */
 export function parseDrawingOptions(opts, format = 'dxf') {
-  const requested = typeof opts.plane === 'string' ? opts.plane.trim().toLowerCase() : opts.plane;
+  const flat = opts.flat === true;
+  const rawPlane = typeof opts.plane === 'string' ? opts.plane.trim().toLowerCase() : opts.plane;
+  const planeExplicit = rawPlane !== undefined && rawPlane !== '';
+  const requested = planeExplicit ? rawPlane : (flat ? 'top' : rawPlane);
   if (requested === undefined || requested === '') {
     throw new Error(`--plane is required: the plane the model is drawn on. One of: ${Object.keys(DRAWING_PLANES).join(', ')}.`);
   }
   if (!Object.hasOwn(DRAWING_PLANES, requested)) {
     throw new Error(`Invalid --plane "${opts.plane}". Expected one of: ${Object.keys(DRAWING_PLANES).join(', ')}.`);
   }
+  if (opts.spacing !== undefined && !flat) {
+    throw new Error('--spacing can only be used with --flat.');
+  }
+  const spacing = flat ? parsePageLength('--spacing', opts.spacing, { allowZero: true }) : undefined;
   const strokeWidth = format === 'svg' ? parsePageLength('--stroke-width', opts.strokeWidth, { allowZero: false }) : undefined;
   const margin = format === 'svg' ? parsePageLength('--margin', opts.margin, { allowZero: true }) : undefined;
+  const planeView = DRAWING_PLANES[requested];
+  const view = flat ? (planeExplicit && planeView !== 'top' ? `flat-${planeView}` : 'flat') : planeView;
   return {
-    view: DRAWING_PLANES[requested],
+    view,
     body: {
       plane: requested,
+      ...(flat ? { flat: true } : {}),
+      ...(spacing !== undefined ? { spacing } : {}),
       ...(opts.hiddenLines === true ? { hiddenLines: true } : {}),
       ...(opts.tangentEdges === true ? { tangentEdges: true } : {}),
       ...(strokeWidth !== undefined ? { strokeWidth } : {}),

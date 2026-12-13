@@ -254,7 +254,7 @@ describe("assembly drawing — export", () => {
     });
   }
 
-  function exportCurrent(options: { format: 'dxf' | 'svg'; plane: StandardPlane; hiddenLines?: boolean }) {
+  function exportCurrent(options: { format: 'dxf' | 'svg'; plane: StandardPlane; hiddenLines?: boolean; flat?: boolean; spacing?: number }) {
     const outcome = getSceneManager().exportAssembly(getCurrentScene(), { name: "rig", ...options });
     if ('reason' in outcome) {
       throw new Error(outcome.reason);
@@ -293,5 +293,33 @@ describe("assembly drawing — export", () => {
     expect(dxf).toContain("HIDDEN");
     // Eight seen sides and the lower block's two stretches under the upper one.
     expect(dxf.split("\r\nLINE\r\n").length - 1).toBe(10);
+  });
+
+  it("projects each rotated/stacked part flat in its own local frame when flat is true", () => {
+    getSceneManager().startScene();
+    getSceneManager().startAssemblyScene();
+    const plate = part("plate", () => {
+      sketch("xy", () => { testRect(30, 10); });
+      extrude(3);
+    });
+    const wall = part("wall", () => {
+      sketch("xy", () => { testRect(20, 15); });
+      extrude(3);
+    });
+    insert(plate);
+    // Rotated upright in 3D and overlapping plate in XY — flat mode ignores 3D pose & occlusion.
+    insert(wall).rotate("x", 90).translate(5, 5, 3);
+    insert(wall).rotate("y", 90).translate(0, 0, 10);
+    render();
+
+    const outcome = exportCurrent({ format: 'svg', plane: 'top', flat: true, spacing: 4 });
+    expect(outcome.fileName).toBe("rig-flat.svg");
+    const svg = outcome.data as string;
+    expect(svg).toContain('<g id="visible"');
+    expect(svg).not.toContain('<g id="hidden"');
+    // Width = max(30, 20, 20) = 30; Height = 10 + 4 + 15 + 4 + 15 = 48; default margin = 5 mm -> 40 x 58
+    expect(svg).toMatch(/viewBox="-5 -5 40 58"/);
+    // 3 separate non-overlapping closed rectangular paths
+    expect(svg.match(/<path /g)?.length).toBe(3);
   });
 });

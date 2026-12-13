@@ -60,6 +60,14 @@ export interface DrawingExportOptions extends DrawingViewOptions {
   /** The unit the shapes' numbers are in; the drawing keeps them and declares it. Defaults as for STEP. */
   unit?: LengthUnit;
   /**
+   * Assembly drawings only: project each unique part once on its own local
+   * `plane` (ignoring 3D assembly poses and cross-part occlusion) and lay every
+   * instance out non-overlapping along +Y.
+   */
+  flat?: boolean;
+  /** Gap between instances in `--flat` mode, in millimetres (default 5). */
+  spacing?: number;
+  /**
    * SVG only: how the drawing is put on the page, in millimetres on paper —
    * the stroke visible edges are drawn with (0.25 by default) and the blank
    * margin around the drawing (5 by default).

@@ -121,9 +121,11 @@ export class FileExport {
    */
   static writeDrawing(drawing: Drawing2D, options: Omit<DrawingExportOptions, 'unit'>, base: string): ExportResult {
     const view = standardPlaneView(options.plane);
-    const fileName = `${base}-${view}.${options.format}`;
+    const suffix = options.flat ? (view === 'top' ? 'flat' : `flat-${view}`) : view;
+    const fileName = `${base}-${suffix}.${options.format}`;
+    const title = `${view[0].toUpperCase()}${view.slice(1)} view${options.flat ? ' (flat)' : ''}`;
     const data = options.format === 'svg'
-      ? SvgWriter.write(drawing, { ...options.svg, title: `${view[0].toUpperCase()}${view.slice(1)} view` })
+      ? SvgWriter.write(drawing, { ...options.svg, title })
       : DxfWriter.write(drawing);
     return { data, fileName, ...(drawing.warnings.length > 0 ? { warnings: drawing.warnings } : {}) };
   }
