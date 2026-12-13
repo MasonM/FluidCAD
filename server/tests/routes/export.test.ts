@@ -485,6 +485,28 @@ describe('export route', () => {
       expect(assemblyCalls).toEqual([{ options: { format: 'svg', plane: 'front', svg: { strokeWidth: 0.5 } }, livePoses: undefined }]);
     });
 
+    it('forwards flat and spacing on assembly SVG exports and defaults plane to top', async () => {
+      assemblyOutcome = { ok: true, data: '<svg/>', fileName: 'rig-flat.svg', posesSource: 'solved' };
+      const res = await fetch(`${baseUrl}/api/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'svg', flat: true, spacing: 3, assembly: {} }),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-disposition')).toContain('rig-flat.svg');
+      expect(assemblyCalls).toEqual([{ options: { format: 'svg', plane: 'top', flat: true, spacing: 3 }, livePoses: undefined }]);
+    });
+
+    it('refuses flat on non-assembly exports and spacing without flat', async () => {
+      const nonAsm = await postExport({ format: 'svg', shapeIds: ['s1'], flat: true });
+      expect(nonAsm.status).toBe(400);
+      expect(nonAsm.body.error).toContain('assembly');
+
+      const noFlat = await postExport({ format: 'svg', assembly: {}, plane: 'top', spacing: 4 });
+      expect(noFlat.status).toBe(400);
+      expect(noFlat.body.error).toContain('spacing');
+    });
+
     it('carries the drawing\'s warnings in the same header as DXF', async () => {
       const warnings = ['2 curves were approximated by polylines: the kernel could not hand them over as splines.'];
       shapesOutcome = { data: SVG, fileName: 'export-top.svg', warnings };

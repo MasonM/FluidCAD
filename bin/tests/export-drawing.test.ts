@@ -162,4 +162,17 @@ describe('fluidcad export svg — the command', () => {
     expect(help).not.toContain('.dxf');
     expect(help).toContain('millimetres on paper');
   });
+
+  it('supports --flat (defaulting --plane to top) and --spacing', () => {
+    expect(parseDrawingOptions({ flat: true }, 'svg')).toEqual({
+      view: 'flat',
+      body: { plane: 'top', flat: true },
+    });
+    expect(parseDrawingOptions({ flat: true, spacing: '2.5', plane: 'front' }, 'svg')).toEqual({
+      view: 'flat-front',
+      body: { plane: 'front', flat: true, spacing: 2.5 },
+    });
+    expect(() => parseDrawingOptions({ plane: 'top', spacing: '5' }, 'svg')).toThrow(/--spacing can only be used with --flat/);
+    expect(() => parseDrawingOptions({ flat: true, spacing: '-1' }, 'svg')).toThrow(/Invalid --spacing/);
+  });
 });

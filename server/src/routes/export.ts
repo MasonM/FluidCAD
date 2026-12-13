@@ -69,16 +69,26 @@ function parseDrawingOptions(format: DrawingFormat, body: Record<string, unknown
       return { error: strayPage };
     }
   }
-  if (!isStandardPlane(body.plane)) {
+  for (const name of ['hiddenLines', 'tangentEdges', 'flat'] as const) {
+    if (body[name] !== undefined && typeof body[name] !== 'boolean') {
+      return { error: `${name} must be a boolean.` };
+    }
+  }
+  const flat = body.flat === true;
+  if (body.spacing !== undefined) {
+    if (!flat) {
+      return { error: 'spacing applies only when flat is true.' };
+    }
+    if (!isFiniteNumber(body.spacing) || body.spacing < 0) {
+      return { error: 'spacing must be a number of millimetres, 0 or more.' };
+    }
+  }
+  const plane = body.plane === undefined && flat ? 'top' : body.plane;
+  if (!isStandardPlane(plane)) {
     return {
       error: `${format.toUpperCase()} draws the model's view on a plane: plane must be one of ${STANDARD_PLANES.join(', ')}.`,
       planes: STANDARD_PLANES,
     };
-  }
-  for (const name of ['hiddenLines', 'tangentEdges'] as const) {
-    if (body[name] !== undefined && typeof body[name] !== 'boolean') {
-      return { error: `${name} must be a boolean.` };
-    }
   }
   // Both in millimetres on paper, whatever the document's unit.
   const page: { strokeWidth?: number; margin?: number } = {};
@@ -98,9 +108,11 @@ function parseDrawingOptions(format: DrawingFormat, body: Record<string, unknown
   }
   return {
     format,
-    plane: body.plane,
+    plane,
     ...(body.hiddenLines !== undefined ? { hiddenLines: body.hiddenLines as boolean } : {}),
     ...(body.tangentEdges !== undefined ? { tangentEdges: body.tangentEdges as boolean } : {}),
+    ...(flat ? { flat: true } : {}),
+    ...(body.spacing !== undefined ? { spacing: body.spacing as number } : {}),
     ...(Object.keys(page).length > 0 ? { svg: page } : {}),
   };
 }
@@ -241,6 +253,10 @@ export function createExportRouter(fluidCadServer: FluidCadServer, workspacePath
       const parsed = parseDrawingOptions(format, req.body);
       if ('error' in parsed) {
         res.status(400).json(parsed);
+        return;
+      }
+      if (parsed.flat && !hasAssembly) {
+        res.status(400).json({ error: 'flat applies to assembly exports only.' });
         return;
       }
       drawing = parsed;

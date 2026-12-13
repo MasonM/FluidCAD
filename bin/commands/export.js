@@ -76,7 +76,9 @@ export function registerExportCommand(program) {
 
   withCommonOptions(exportCommand.command('dxf'))
     .description('Export a 2D drawing of the model\'s view on a standard plane as a DXF file (an assembly is drawn whole, every part where it sits)')
-    .option('--plane <name>', `the plane the model is drawn on (required): ${Object.keys(DRAWING_PLANES).join(', ')}`)
+    .option('--plane <name>', `the plane the model is drawn on (required unless --flat is set): ${Object.keys(DRAWING_PLANES).join(', ')}`)
+    .option('--flat', 'assemblies: project each part once on its own local plane (default top) and lay instances out non-overlapping')
+    .option('--spacing <mm>', 'gap between parts in --flat mode, in millimetres (default: 5)')
     .option('--hidden-lines', 'draw the edges behind the model too, dashed, on their own HIDDEN layer')
     .option('--tangent-edges', 'draw smooth edges such as a fillet\'s borders, on their own TANGENT layer')
     .option('--shapes <ids...>', 'shapes to draw by position, feature name, or id (defaults to every solid and surface; on an assembly, to the whole assembly)')
@@ -88,7 +90,9 @@ export function registerExportCommand(program) {
 
   withCommonOptions(exportCommand.command('svg'))
     .description('Export a 2D drawing of the model\'s view on a standard plane as an SVG file (an assembly is drawn whole, every part where it sits)')
-    .option('--plane <name>', `the plane the model is drawn on (required): ${Object.keys(DRAWING_PLANES).join(', ')}`)
+    .option('--plane <name>', `the plane the model is drawn on (required unless --flat is set): ${Object.keys(DRAWING_PLANES).join(', ')}`)
+    .option('--flat', 'assemblies: project each part once on its own local plane (default top) and lay instances out non-overlapping')
+    .option('--spacing <mm>', 'gap between parts in --flat mode, in millimetres (default: 5)')
     .option('--hidden-lines', 'draw the edges behind the model too, dashed, in their own "hidden" layer')
     .option('--tangent-edges', 'draw smooth edges such as a fillet\'s borders, in their own "tangent" layer')
     .option('--stroke-width <mm>', 'stroke width of the visible edges, in millimetres on paper (default: 0.25)')
