@@ -22,6 +22,7 @@ import type { Curve2D, Drawing2D, DrawingLayer, Vec2 } from "../../io/drawing/in
 import { BSplineCurve2D } from "../../io/drawing/bspline.js";
 import { EdgeToCurve2D } from "../../oc/projection/edge-to-curve2d.js";
 import { HiddenLineProjection } from "../../oc/projection/hidden-line.js";
+import { PlanarProjection } from "../../oc/projection/planar-projection.js";
 import { OcclusionProbe } from "../../oc/projection/occlusion-probe.js";
 import { Plane, toPlane } from "../../math/plane.js";
 import type { StandardPlane } from "../../math/plane.js";
@@ -1232,5 +1233,34 @@ describe("DXF golden files — from the kernel", () => {
   it("the plate with a hole, front, hidden lines on", async () => {
     await expect(golden(view([M.plateWithHole()], 'front', { hiddenLines: true })))
       .toMatchFileSnapshot('./drawing/golden/plate-front-hidden.dxf');
+  });
+});
+
+describe("PlanarProjection fast-path", () => {
+  setupOC();
+
+  it("handles uniform-thickness prismatic solids on their extrusion axis", () => {
+    const plate = M.plateWithHole();
+    const fast = PlanarProjection.tryProject({ shape: plate }, toPlane('top'));
+    expect(fast).not.toBeNull();
+    expect(fast!.visible.length).toBeGreaterThanOrEqual(5);
+    fast!.dispose();
+
+    const disc = M.cylinder(10, 5);
+    const fastDisc = PlanarProjection.tryProject({ shape: disc }, toPlane('top'));
+    expect(fastDisc).not.toBeNull();
+    expect(fastDisc!.visible).toHaveLength(1);
+    fastDisc!.dispose();
+
+    // Side view of a cylinder has curved walls perpendicular to view normal -> bail to HLR.
+    expect(PlanarProjection.tryProject({ shape: disc }, toPlane('front'))).toBeNull();
+  });
+
+  it("bails to HLR for stepped solids and curved non-extrusion geometry", () => {
+    const stepped = M.fuse(M.box([40, 40, 5]), M.box([10, 10, 10], [15, 15, 5]));
+    expect(PlanarProjection.tryProject({ shape: stepped }, toPlane('top'))).toBeNull();
+
+    const sphere = M.sphere(10);
+    expect(PlanarProjection.tryProject({ shape: sphere }, toPlane('top'))).toBeNull();
   });
 });

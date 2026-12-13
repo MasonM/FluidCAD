@@ -2,6 +2,7 @@ import type { TopoDS_Shape } from "ocjs-fluidcad";
 import type { HiddenLineEdges, ViewShape } from "../../oc/projection/hidden-line.js";
 import { ViewProjection } from "../../oc/projection/view-projection.js";
 import type { ViewBody, ViewStats } from "../../oc/projection/view-projection.js";
+import { PlanarProjection } from "../../oc/projection/planar-projection.js";
 import { EdgeToCurve2D } from "../../oc/projection/edge-to-curve2d.js";
 import { Plane, isStandardPlane, toPlane } from "../../math/plane.js";
 import type { StandardPlane } from "../../math/plane.js";
@@ -106,10 +107,18 @@ export class DrawingExport {
     plane: Plane,
     options: { unit: LengthUnit; hiddenLines?: boolean; tangentEdges?: boolean },
   ): Drawing2D {
-    return DrawingExport.drawn(plane, options, () => ViewProjection.project(
-      shapes.map((shape) => ('shape' in shape ? shape : { shape })), plane,
-      { hidden: options.hiddenLines === true, tangent: options.tangentEdges === true },
-    ));
+    return DrawingExport.drawn(plane, options, () => {
+      const hidden = options.hiddenLines === true;
+      const tangent = options.tangentEdges === true;
+      const viewShapes = shapes.map((shape) => ('shape' in shape ? shape : { shape }));
+      if (!hidden && !tangent && viewShapes.length === 1) {
+        const fast = PlanarProjection.tryProject(viewShapes[0], plane);
+        if (fast) {
+          return fast;
+        }
+      }
+      return ViewProjection.project(viewShapes, plane, { hidden, tangent });
+    });
   }
 
   /**
