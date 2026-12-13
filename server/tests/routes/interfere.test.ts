@@ -166,6 +166,14 @@ describe('POST /api/interfere', () => {
     expect(partFile.status).toBe(404);
     expect(partFile.body).toMatchObject({ code: 'not-an-assembly' });
   });
+
+  it('rejects empty or non-string configuration values with 400', async () => {
+    for (const configuration of ['', '   ', 42, null]) {
+      const { status, body } = await post(`${baseUrl}/api/interfere`, { configuration });
+      expect(status).toBe(400);
+      expect(body.error).toContain('configuration');
+    }
+  });
 });
 
 describe('POST /api/interfere — engine availability', () => {
@@ -195,6 +203,51 @@ describe('POST /api/interfere — engine availability', () => {
       expect(status).toBe(501);
       expect(body.code).toBe('unsupported');
       expect(body.error).toContain('predates');
+    } finally {
+      await new Promise<void>((resolve) => listening.server.close(() => resolve()));
+    }
+  });
+
+  it('uses a scratch render for another configuration row and disposes it afterward', async () => {
+    const engine = stubEngine();
+    const scratchScene = { unit: 'mm', isScratch: true };
+    let disposed = false;
+    let checkedScene: unknown = null;
+    (engine as any).renderWithConfiguration = async (_file: string, name: string) => {
+      if (name === 'Missing') {
+        return { ok: false, reason: `Unknown configuration 'Missing'`, names: ['Check'] };
+      }
+      return {
+        ok: true,
+        scene: scratchScene,
+        configurations: { active: name, names: ['Check'], rows: {} },
+        dispose: () => { disposed = true; },
+      };
+    };
+    const origInterfere = (engine as any).sceneManager.interfere;
+    (engine as any).sceneManager.interfere = (scene: unknown, request: any) => {
+      checkedScene = scene;
+      if (scene === scratchScene) {
+        return { kind: 'report', report: cleanReport({ checked: 2, rejectedByBounds: 0 }) };
+      }
+      return origInterfere(scene, request);
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createInterfereRouter(engine));
+    const listening = await listen(app);
+    try {
+      const missing = await post(`${listening.url}/api/interfere`, { configuration: 'Missing' });
+      expect(missing.status).toBe(400);
+      expect(missing.body.error).toContain('Missing');
+      expect(missing.body.names).toEqual(['Check']);
+
+      const okRes = await post(`${listening.url}/api/interfere`, { configuration: 'Check', tolerance: 0.01 });
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.ok).toBe(true);
+      expect(checkedScene).toBe(scratchScene);
+      expect(disposed).toBe(true);
     } finally {
       await new Promise<void>((resolve) => listening.server.close(() => resolve()));
     }

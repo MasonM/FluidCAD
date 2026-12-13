@@ -60,9 +60,14 @@ export type SceneManager = {
   // was built — their statements rebuild though their values match. An
   // engine that predates it ignores the argument.
   compare(previousScene: any, currentScene: any, changes?: RenderChangeTracker, options?: SceneCompareOptions): any;
+  // Optional: may predate non-destructive part borrowing for scratch renders.
+  borrowAssemblyParts?(liveScene: any, scratchScene: any): void;
   // Optional: the manager comes from the workspace's fluidcad install, which
   // may predate scene disposal.
   disposeScene?(scene: any): void;
+  // Optional: pair of borrowAssemblyParts — tears down a scratch scene while
+  // sparing shapes still owned by keepScene.
+  disposeScratchScene?(scratchScene: any, keepScene: any): void;
   // Optional: may predate render change summaries. Only a render flagged
   // `changes` (the MCP's writes) asks for one — see `RenderOptions`.
   trackRenderChanges?(): RenderChangeTracker;

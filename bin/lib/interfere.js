@@ -31,7 +31,17 @@ export function parseInterfereOptions(opts) {
     body.shapeIds = shapeIds;
   }
 
-  return { body, json: opts.json === true };
+  let configuration;
+  if (opts.configuration !== undefined) {
+    const trimmed = String(opts.configuration).trim();
+    if (trimmed.length === 0) {
+      throw new Error('Invalid --configuration: expected a configurations() row name or "Default".');
+    }
+    configuration = trimmed;
+    body.configuration = trimmed;
+  }
+
+  return { body, json: opts.json === true, configuration };
 }
 
 function parseIdList(raw, flag) {
@@ -114,4 +124,5 @@ Exit codes:
 Examples:
   fluidcad interfere
   fluidcad interfere -e enclosure.assembly.js --tolerance 0.01
+  fluidcad interfere --configuration Check --tolerance 0.01
   fluidcad interfere --instances inst-0 inst-1 --json`;

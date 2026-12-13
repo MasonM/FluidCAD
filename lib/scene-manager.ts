@@ -323,6 +323,19 @@ class SceneManager {
   }
 
   /**
+   * Non-destructively borrow built, unchanged parts from `liveScene` into
+   * `scratchScene` before rendering `scratchScene` (used by scratch
+   * configuration renders so unchanged assembly parts skip rebuilding while
+   * `liveScene` stays intact). Free `scratchScene` with
+   * {@link disposeScratchScene}.
+   */
+  borrowAssemblyParts(liveScene: Scene, scratchScene: Scene): void {
+    if (liveScene instanceof AssemblyScene && scratchScene instanceof AssemblyScene) {
+      AssemblyCompare.borrow(liveScene, scratchScene);
+    }
+  }
+
+  /**
    * A tracker for one render's change summary. Hand it to `compare` (or
    * `captureBefore` a scene about to be dropped without a compare), then
    * `summarize` the rendered scene. `limit` caps each list of the summary.
@@ -337,6 +350,15 @@ class SceneManager {
    */
   disposeScene(scene: Scene) {
     SceneDisposal.disposeScene(scene);
+  }
+
+  /**
+   * Free a scratch scene that borrowed parts from `keepScene` via
+   * {@link borrowAssemblyParts}, sparing every shape reachable from
+   * `keepScene`.
+   */
+  disposeScratchScene(scratchScene: Scene, keepScene: Scene): void {
+    SceneDisposal.disposeScratch(scratchScene, keepScene);
   }
 
   /**

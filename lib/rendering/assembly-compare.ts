@@ -45,7 +45,6 @@ export class AssemblyCompare {
       return newScene;
     }
 
-    const map = new Map<SceneObject, SceneObject>();
     const cache = GeneratedTemplateCache.shared;
     if (options?.rebuild) {
       cache.dropDefinitions(options.rebuild);
@@ -54,64 +53,11 @@ export class AssemblyCompare {
     const newTopParts = topLevelParts(newScene);
     const oldTopParts = topLevelParts(oldScene);
 
-    // Pair top-level parts by declared identity — part name plus the
-    // variant's resolved param values, or a generated template's identity
-    // key (see pairingKey) — not by scene position, so reordering
-    // insert()/definition statements between renders keeps caches alive.
-    // Same-key duplicates pair in scene order (the old positional behavior).
-    const oldByKey = new Map<string, Part[]>();
-    for (const oldPart of oldTopParts) {
-      const key = pairingKey(oldPart);
-      const queue = oldByKey.get(key);
-      if (queue) {
-        queue.push(oldPart);
-      } else {
-        oldByKey.set(key, [oldPart]);
-      }
-    }
+    // Pair top-level parts by declared identity and transfer matched subtrees.
+    const { matched, map } = matchTopLevelParts(oldTopParts, newTopParts, options);
 
-    // Tentative matches: a part whose OWN subtree compares equal.
-    const matched = new Map<Part, Pair[]>();
-    for (const newPart of newTopParts) {
-      if (newPart.generatedBy && options?.rebuild?.has(newPart.generatedBy.definition)) {
-        continue;
-      }
-      const oldPart = oldByKey.get(pairingKey(newPart))?.shift();
-      if (!oldPart) {
-        continue;
-      }
-      const subtreePairs = collectSubtreePairs(newPart, oldPart, options);
-      if (subtreePairs) {
-        matched.set(newPart, subtreePairs);
-      }
-    }
-
-    // A part can consume geometry OWNED BY ANOTHER PART — an
-    // `extrude(15, donor.features.sketch)` / `remove(donor.features.sketch)`
-    // subtree looks unchanged when only the donor's sketch body changed
-    // (leaf compareTo of a referenced source is shallow; the deep walk covers
-    // the donor's subtree, not the consumer's). Drop the match whenever a
-    // cross-part dependency's owner is rebuilding, iterated to a fixpoint so
-    // a dropped part strands its own dependents too.
-    let dropped = true;
-    while (dropped) {
-      dropped = false;
-      for (const [part, pairs] of matched) {
-        if (hasRebuildingCrossPartDependency(part, pairs, matched)) {
-          matched.delete(part);
-          dropped = true;
-        }
-      }
-    }
-
-    for (const newPart of newTopParts) {
-      const pairs = matched.get(newPart);
-      if (pairs) {
-        for (const pair of pairs) {
-          map.set(pair.oldObj, pair.newObj);
-          newScene.markCached(pair.newObj);
-        }
-      }
+    for (const [, newObj] of map) {
+      newScene.markCached(newObj);
     }
 
     if (changes) {
@@ -133,33 +79,7 @@ export class AssemblyCompare {
       oldScene.getAllSceneObjects().filter(obj => !handedOver.has(obj)),
     );
 
-    // State is cloned per new SceneObject; aliasing the old Map propagates
-    // mutations (e.g. `clean()` pushing into removedShapes) across the
-    // transitive sharing chains that build up over sequential renders.
-    //
-    // Identity is intentionally not inherited: the assembly-controller's
-    // partId-equality fast path would preserve the existing partMesh,
-    // which falls out of sync with the solver's connector frames when a
-    // Part flips between matched and unmatched across sequential param
-    // changes — bodies drift in z and laterally. Skipping inheritance
-    // forces the controller's slow path every render; build(), .brep
-    // import, and triangulation are still cached.
-    //
-    // Every actor-stamped record is remapped, the same way SceneCompare
-    // does it — a `faceColors` record still naming the previous render's
-    // color() statement is out of the new render's scope, and the cached
-    // part came back grey (removedShapes alone was remapped before).
-    for (const [oldObj, newObj] of map.entries()) {
-      const oldState = oldObj.getFullState();
-      const newState = cloneState(oldState);
-      ActorRecords.remap(newState, map);
-      newObj.restoreState(newState);
-
-      const oldError = oldObj.getError();
-      if (oldError) {
-        newObj.setError(oldError, { kernelTrap: oldObj.isKernelTrap() });
-      }
-    }
+    copyMatchedStates(map);
 
     // The keys the new scene holds unbuilt: its render takes them from the
     // cache, so the old scene's templates mustn't push them out first.
@@ -181,6 +101,39 @@ export class AssemblyCompare {
     return newScene;
   }
 
+  /**
+   * Non-destructively borrow built, unchanged top-level parts from `liveScene`
+   * into `scratchScene` (for scratch renders such as exporting or checking
+   * another `configurations()` row while keeping `liveScene` intact).
+   *
+   * Matched parts' state maps are cloned and actor-remapped onto `scratchScene`
+   * and marked cached so `SceneRenderer.render(scratchScene)` skips rebuilding
+   * them. Nothing in `liveScene` or `GeneratedTemplateCache` is modified or
+   * disposed; the caller must tear down `scratchScene` with
+   * {@link SceneDisposal.disposeScratch} so borrowed shapes owned by `liveScene`
+   * are spared.
+   */
+  static borrow(liveScene: AssemblyScene, scratchScene: AssemblyScene): void {
+    if (liveScene === scratchScene || liveScene.detail !== scratchScene.detail) {
+      return;
+    }
+
+    const pausedPart = liveScene.renderStop().part;
+    const oldTopParts = topLevelParts(liveScene).filter(
+      part => liveScene.getRenderedObject(part) !== null && part !== pausedPart,
+    );
+    if (oldTopParts.length === 0) {
+      return;
+    }
+
+    const newTopParts = topLevelParts(scratchScene);
+    const { map } = matchTopLevelParts(oldTopParts, newTopParts);
+    for (const [, newObj] of map) {
+      scratchScene.markCached(newObj);
+    }
+    copyMatchedStates(map);
+  }
+
   /** The parts and every object under them. */
   private static subtreesOf(parts: readonly SceneObject[]): Set<SceneObject> {
     const out = new Set<SceneObject>();
@@ -191,6 +144,104 @@ export class AssemblyCompare {
       pending.push(...obj.getChildren());
     }
     return out;
+  }
+}
+
+function matchTopLevelParts(
+  oldTopParts: Part[],
+  newTopParts: Part[],
+  options?: SceneCompareOptions,
+): { matched: Map<Part, Pair[]>; map: Map<SceneObject, SceneObject> } {
+  // Pair top-level parts by declared identity — part name plus the
+  // variant's resolved param values, or a generated template's identity
+  // key (see pairingKey) — not by scene position, so reordering
+  // insert()/definition statements between renders keeps caches alive.
+  // Same-key duplicates pair in scene order (the old positional behavior).
+  const oldByKey = new Map<string, Part[]>();
+  for (const oldPart of oldTopParts) {
+    const key = pairingKey(oldPart);
+    const queue = oldByKey.get(key);
+    if (queue) {
+      queue.push(oldPart);
+    } else {
+      oldByKey.set(key, [oldPart]);
+    }
+  }
+
+  // Tentative matches: a part whose OWN subtree compares equal.
+  const matched = new Map<Part, Pair[]>();
+  for (const newPart of newTopParts) {
+    if (newPart.generatedBy && options?.rebuild?.has(newPart.generatedBy.definition)) {
+      continue;
+    }
+    const oldPart = oldByKey.get(pairingKey(newPart))?.shift();
+    if (!oldPart) {
+      continue;
+    }
+    const subtreePairs = collectSubtreePairs(newPart, oldPart, options);
+    if (subtreePairs) {
+      matched.set(newPart, subtreePairs);
+    }
+  }
+
+  // A part can consume geometry OWNED BY ANOTHER PART — an
+  // `extrude(15, donor.features.sketch)` / `remove(donor.features.sketch)`
+  // subtree looks unchanged when only the donor's sketch body changed
+  // (leaf compareTo of a referenced source is shallow; the deep walk covers
+  // the donor's subtree, not the consumer's). Drop the match whenever a
+  // cross-part dependency's owner is rebuilding, iterated to a fixpoint so
+  // a dropped part strands its own dependents too.
+  let dropped = true;
+  while (dropped) {
+    dropped = false;
+    for (const [part, pairs] of matched) {
+      if (hasRebuildingCrossPartDependency(part, pairs, matched)) {
+        matched.delete(part);
+        dropped = true;
+      }
+    }
+  }
+
+  const map = new Map<SceneObject, SceneObject>();
+  for (const newPart of newTopParts) {
+    const pairs = matched.get(newPart);
+    if (pairs) {
+      for (const pair of pairs) {
+        map.set(pair.oldObj, pair.newObj);
+      }
+    }
+  }
+
+  return { matched, map };
+}
+
+// State is cloned per new SceneObject; aliasing the old Map propagates
+// mutations (e.g. `clean()` pushing into removedShapes) across the
+// transitive sharing chains that build up over sequential renders.
+//
+// Identity is intentionally not inherited: the assembly-controller's
+// partId-equality fast path would preserve the existing partMesh,
+// which falls out of sync with the solver's connector frames when a
+// Part flips between matched and unmatched across sequential param
+// changes — bodies drift in z and laterally. Skipping inheritance
+// forces the controller's slow path every render; build(), .brep
+// import, and triangulation are still cached.
+//
+// Every actor-stamped record is remapped, the same way SceneCompare
+// does it — a `faceColors` record still naming the previous render's
+// color() statement is out of the new render's scope, and the cached
+// part came back grey (removedShapes alone was remapped before).
+function copyMatchedStates(map: Map<SceneObject, SceneObject>): void {
+  for (const [oldObj, newObj] of map.entries()) {
+    const oldState = oldObj.getFullState();
+    const newState = cloneState(oldState);
+    ActorRecords.remap(newState, map);
+    newObj.restoreState(newState);
+
+    const oldError = oldObj.getError();
+    if (oldError) {
+      newObj.setError(oldError, { kernelTrap: oldObj.isKernelTrap() });
+    }
   }
 }
 

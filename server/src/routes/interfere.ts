@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import type { FluidCadServer } from '../fluidcad-server/index.ts';
+import type { FluidCadServer, ScratchRender } from '../fluidcad-server/index.ts';
 import type { InterferenceRequest } from '../../../lib/dist/index.js';
 import { PoseRequests } from './measure.ts';
 
@@ -18,11 +18,14 @@ export class InterfereRequests {
       return null;
     }
     if (typeof body !== 'object' || Array.isArray(body)) {
-      return 'body must be an object: { instanceIds?: string[], shapeIds?: string[], tolerance?: number, poses?: { instanceId, position, quaternion }[], includeGeometry?: boolean }';
+      return 'body must be an object: { instanceIds?: string[], shapeIds?: string[], tolerance?: number, poses?: { instanceId, position, quaternion }[], includeGeometry?: boolean, configuration?: string }';
     }
-    const { instanceIds, shapeIds, tolerance, poses, includeGeometry } = body as {
-      instanceIds?: unknown; shapeIds?: unknown; tolerance?: unknown; poses?: unknown; includeGeometry?: unknown;
+    const { instanceIds, shapeIds, tolerance, poses, includeGeometry, configuration } = body as {
+      instanceIds?: unknown; shapeIds?: unknown; tolerance?: unknown; poses?: unknown; includeGeometry?: unknown; configuration?: unknown;
     };
+    if (configuration !== undefined && (typeof configuration !== 'string' || configuration.trim() === '')) {
+      return 'configuration must be a non-empty string — a configurations() row name, or Default.';
+    }
     if (includeGeometry !== undefined && typeof includeGeometry !== 'boolean') {
       return 'includeGeometry must be a boolean when provided';
     }
@@ -110,15 +113,54 @@ export class InterfereRequests {
 export function createInterfereRouter(fluidCadServer: FluidCadServer): Router {
   const router = Router();
 
-  router.post('/interfere', (req, res) => {
+  router.post('/interfere', async (req, res) => {
     const bodyError = InterfereRequests.bodyError(req.body);
     if (bodyError) {
       res.status(400).json({ error: bodyError });
       return;
     }
 
+    const configuration = typeof req.body?.configuration === 'string'
+      ? req.body.configuration.trim()
+      : undefined;
+
+    // A row other than the one showing is a scratch render of its own; the
+    // active row (or no row asked for) is the live scene.
+    let scratch: Extract<ScratchRender, { ok: true }> | undefined;
+    if (configuration !== undefined) {
+      const file = fluidCadServer.getCurrentFileName();
+      if (!file) {
+        res.status(404).json({ error: 'No rendered scene — open and render a file first.', code: 'no-scene' });
+        return;
+      }
+      if (configuration !== fluidCadServer.getActiveConfiguration(file)) {
+        let rendered: ScratchRender | null;
+        try {
+          rendered = await fluidCadServer.renderWithConfiguration(file, configuration);
+        } catch (err: any) {
+          res.status(500).json({ error: err?.message ?? String(err) });
+          return;
+        }
+        if (!rendered) {
+          res.status(404).json({ error: 'No rendered scene — open and render a file first.', code: 'no-scene' });
+          return;
+        }
+        if (rendered.ok === false) {
+          res.status(400).json({ error: rendered.reason, names: rendered.names });
+          return;
+        }
+        scratch = rendered;
+      }
+    }
+
     try {
-      const outcome = fluidCadServer.interfere(InterfereRequests.asRequest(req.body));
+      const request = InterfereRequests.asRequest(req.body);
+      if (scratch) {
+        // The viewer's poses belong to the configuration on screen; the
+        // engine solves the row it renders.
+        delete request.poses;
+      }
+      const outcome = fluidCadServer.interfere(request, scratch);
       if (outcome.kind === 'refused') {
         res.status(InterfereRequests.statusFor(outcome.code)).json({ error: outcome.reason, code: outcome.code });
         return;
@@ -126,6 +168,8 @@ export function createInterfereRouter(fluidCadServer: FluidCadServer): Router {
       res.json(outcome.report);
     } catch (err: any) {
       res.status(500).json({ error: err?.message ?? String(err) });
+    } finally {
+      scratch?.dispose();
     }
   });
 
