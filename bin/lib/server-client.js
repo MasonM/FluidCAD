@@ -296,6 +296,23 @@ export async function getJson(port, apiPath) {
   return { status: res.status, ok: res.ok, body };
 }
 
+/** POST JSON and parse a JSON reply, falling back to raw text on error bodies. */
+export async function postJson(port, apiPath, body) {
+  const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Non-JSON reply — callers inspect `text` / `status`.
+  }
+  return { status: res.status, ok: res.ok, body: parsed, text };
+}
+
 /** The server's `{ error }` message out of a raw-bytes response. */
 export function responseError(result) {
   const text = result.buffer.toString('utf8');
