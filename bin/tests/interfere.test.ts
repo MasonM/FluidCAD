@@ -5,25 +5,33 @@ import { registerInterfereCommand } from '../commands/interfere.js';
 
 describe('parseInterfereOptions', () => {
   it('sends an empty request body by default so the server applies its default tolerance', () => {
-    expect(parseInterfereOptions({})).toEqual({ body: {}, json: false });
+    expect(parseInterfereOptions({})).toEqual({ body: {}, json: false, configuration: undefined });
   });
 
-  it('parses tolerance, instances, shapes, and json flags', () => {
+  it('parses tolerance, configuration, instances, shapes, and json flags', () => {
     expect(parseInterfereOptions({
       tolerance: ' 0.01 ',
+      configuration: ' Check ',
       instances: ['inst-0', 'inst-1,inst-2'],
       shapes: ['shape-a, shape-b'],
       json: true,
     })).toEqual({
       body: {
         tolerance: 0.01,
+        configuration: 'Check',
         instanceIds: ['inst-0', 'inst-1', 'inst-2'],
         shapeIds: ['shape-a', 'shape-b'],
       },
       json: true,
+      configuration: 'Check',
     });
 
     expect(parseInterfereOptions({ tolerance: '0' }).body).toEqual({ tolerance: 0 });
+  });
+
+  it('rejects empty configuration values', () => {
+    expect(() => parseInterfereOptions({ configuration: '' })).toThrow(/Invalid --configuration/);
+    expect(() => parseInterfereOptions({ configuration: '   ' })).toThrow(/Invalid --configuration/);
   });
 
   it('rejects negative, empty, or non-finite tolerance values before spawning a server', () => {
@@ -131,7 +139,7 @@ describe('fluidcad interfere — the command', () => {
     expect(cmd).toBeDefined();
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toEqual(expect.arrayContaining([
-      '--workspace', '--entry', '--port', '--timeout', '--tolerance', '--instances', '--shapes', '--json',
+      '--workspace', '--entry', '--port', '--timeout', '--tolerance', '--configuration', '--instances', '--shapes', '--json',
     ]));
     // Tolerance has no CLI default so the server applies its unit-aware 1 mm³ default when omitted.
     expect(cmd.options.find((o) => o.long === '--tolerance')!.defaultValue).toBeUndefined();

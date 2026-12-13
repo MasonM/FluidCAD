@@ -1297,9 +1297,25 @@ export class FluidCadServer {
     }
   }
 
+  /**
+   * Pre-select the configuration row for `filePath` before its first render
+   * without persisting to workspace editor state. Used by ephemeral CLI runs
+   * targeting `--configuration` so they render the requested row directly
+   * instead of building Default first.
+   */
+  presetConfiguration(filePath: string, name: string): void {
+    const sessionId = normalizePath(filePath).replace('virtual:live-render:', '');
+    this.configurationSeeded.add(sessionId);
+    if (name === DEFAULT_CONFIGURATION) {
+      this.activeConfigurations.delete(sessionId);
+    } else {
+      this.activeConfigurations.set(sessionId, name);
+    }
+  }
+
   /** Write the session's active configuration (or its absence) to the workspace's editor state. */
   private persistActiveConfiguration(sessionId: string, fileName: string): void {
-    if (!this.workspacePath) {
+    if (!this.workspacePath || process.env.FLUIDCAD_HEADLESS === '1') {
       return;
     }
     try {
@@ -1919,14 +1935,17 @@ export class FluidCadServer {
    * before the first render, `unsupported` on a workspace engine that
    * predates it.
    */
-  interfere(request: InterferenceRequest): SceneInterferenceOutcome | InterfereUnavailable {
+  interfere(
+    request: InterferenceRequest,
+    scratch?: Extract<ScratchRender, { ok: true }>,
+  ): SceneInterferenceOutcome | InterfereUnavailable {
     if (!this.sceneManager) {
       return { kind: 'refused', code: 'no-scene', reason: this.describeMissingEngine() ?? 'No engine loaded' };
     }
     if (!this.sceneManager.interfere) {
       return { kind: 'refused', code: 'unsupported', reason: 'This workspace engine predates interference checking; update its fluidcad install.' };
     }
-    const scene = this.previousScenes.get(this.currentFileName);
+    const scene = scratch?.scene ?? this.previousScenes.get(this.currentFileName);
     if (!scene) {
       return { kind: 'refused', code: 'no-scene', reason: 'No rendered scene — open and render a file first.' };
     }
@@ -2620,7 +2639,19 @@ export class FluidCadServer {
       const liveScene = managerState.currentScene;
       const liveFile = managerState.currentFile;
       const liveInputs = managerState.renderInputs;
+      const liveAssembly = sceneKind === 'assembly' ? this.previousScenes.get(sessionId) : undefined;
       let scene: any = null;
+      let borrowed = false;
+      const disposeScratch = (target: any) => {
+        if (borrowed && manager.disposeScratchScene) {
+          const keep = this.previousScenes.get(sessionId);
+          if (keep) {
+            manager.disposeScratchScene(target, keep);
+            return;
+          }
+        }
+        manager.disposeScene?.(target);
+      };
       try {
         this.seatEngine();
         scene = sceneKind === 'assembly' ? manager.startAssemblyScene() : manager.startScene();
@@ -2645,6 +2676,12 @@ export class FluidCadServer {
           manager.disposeScene?.(scene);
           return { ok: false, reason: FluidCadServer.unknownConfiguration(name, summary.names), names: summary.names };
         }
+        // Borrow unchanged built parts from the live assembly scene so only
+        // parts affected by this configuration row rebuild.
+        if (liveAssembly && manager.borrowAssemblyParts) {
+          manager.borrowAssemblyParts(liveAssembly, scene);
+          borrowed = true;
+        }
         manager.renderScene(scene);
         const rendered = scene;
         scene = null;
@@ -2652,11 +2689,11 @@ export class FluidCadServer {
           ok: true,
           scene: rendered,
           configurations: summary,
-          dispose: () => manager.disposeScene?.(rendered),
+          dispose: () => disposeScratch(rendered),
         };
       } catch (error) {
         if (scene) {
-          manager.disposeScene?.(scene);
+          disposeScratch(scene);
         }
         throw error;
       } finally {

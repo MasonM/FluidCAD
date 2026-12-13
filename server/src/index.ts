@@ -91,13 +91,19 @@ import { createEngineRouter } from './routes/engine.ts';
 import { setMaxWorkers } from '../../lib/dist/oc/init.js';
 import { STANDARD_PLANES, isStandardPlane } from '../../lib/dist/math/plane.js';
 
+const HEADLESS = process.env.FLUIDCAD_HEADLESS === '1';
+
 // Load-bearing for every sourceLocation the engine reports: user modules run
 // through vite's SSR wrapper, whose transform shifts raw stack lines (+3) and
 // mangles columns unless Node applies the inline sourcemaps. Launchers pass
 // --enable-source-maps, but this must not depend on how the process was
 // forked — a launcher that forgets the flag silently mis-targets every
 // call-site-addressed edit (breakpoints, apply-feature, dimensions).
-process.setSourceMapsEnabled(true);
+// Headless ephemeral CLI runs skip this to avoid V8 decoding inline sourcemaps
+// on every SceneObject creation.
+if (!HEADLESS) {
+  process.setSourceMapsEnabled(true);
+}
 
 const PORT = parseInt(process.env.FLUIDCAD_SERVER_PORT || '3100', 10);
 // Loopback only: the server has no authentication, so the network boundary
@@ -559,15 +565,23 @@ function emitSuccess(version: number, data: SceneRenderedData, { fitView = false
     globalParamCatalog.noteRendered(globals);
   }
   if (!preview) {
-    sendToExtension({
-      type: 'scene-rendered',
-      absPath,
-      sceneKind,
-      ...sceneUnitFields(data),
-      result,
-      ...sceneStopFields(data),
-      ...(assembly ? { assembly } : {}),
-    });
+    if (HEADLESS) {
+      sendToExtension({
+        type: 'scene-rendered',
+        absPath,
+        sceneKind,
+      });
+    } else {
+      sendToExtension({
+        type: 'scene-rendered',
+        absPath,
+        sceneKind,
+        ...sceneUnitFields(data),
+        result,
+        ...sceneStopFields(data),
+        ...(assembly ? { assembly } : {}),
+      });
+    }
   }
   broadcastToUI({
     type: 'scene-rendered',
@@ -610,16 +624,25 @@ function emitCompileError(version: number, filePath: string, err: any): CompileE
   };
   const assembly = prev?.assembly;
   fluidCadServer.setCompileError(compileError);
-  sendToExtension({
-    type: 'scene-rendered',
-    absPath: key,
-    sceneKind,
-    ...units,
-    result,
-    ...stop,
-    compileError,
-    ...(assembly ? { assembly } : {}),
-  });
+  if (HEADLESS) {
+    sendToExtension({
+      type: 'scene-rendered',
+      absPath: key,
+      sceneKind,
+      compileError,
+    });
+  } else {
+    sendToExtension({
+      type: 'scene-rendered',
+      absPath: key,
+      sceneKind,
+      ...units,
+      result,
+      ...stop,
+      compileError,
+      ...(assembly ? { assembly } : {}),
+    });
+  }
   broadcastToUI({
     type: 'scene-rendered',
     result,
@@ -818,6 +841,9 @@ async function handleExtensionMessage(msg: any) {
   try {
     switch (msg.type) {
       case 'process-file': {
+        if (typeof msg.configuration === 'string' && msg.configuration.trim() !== '') {
+          fluidCadServer.presetConfiguration(msg.filePath, msg.configuration.trim());
+        }
         await processFile(msg.filePath);
         break;
       }

@@ -30,6 +30,7 @@ export function registerInterfereCommand(program) {
     .option('-p, --port <port>', 'check the running server on this port instead of discovering one')
     .option('--timeout <sec>', 'seconds to wait for the server to come up', '60')
     .option('--tolerance <volume>', 'minimum shared volume in document units cubed that counts as a clash (default: 1 mm³ in document units)')
+    .option('--configuration <name>', 'the configurations() row to check (Default for the param() literals); defaults to the row on screen')
     .option('--instances <ids...>', 'restrict to these assembly instance ids (one checks against all others; two or more check only among themselves)')
     .option('--shapes <ids...>', 'restrict to these shape ids')
     .option('--json', 'print the interference report as JSON')
@@ -50,11 +51,11 @@ function runner(fn) {
 
 async function runInterfere(opts) {
   // Validate all flags before starting or probing a server.
-  const { body, json } = parseInterfereOptions(opts);
+  const { body, json, configuration } = parseInterfereOptions(opts);
   const timeoutMs = parseTimeout(opts.timeout);
   const explicitPort = parsePort(opts.port);
 
-  await withServer({ workspace: opts.workspace, entry: opts.entry, port: explicitPort, timeoutMs }, async (port) => {
+  await withServer({ workspace: opts.workspace, entry: opts.entry, port: explicitPort, timeoutMs, configuration }, async (port) => {
     const result = await postJson(port, '/api/interfere', body);
     if (!result.ok) {
       const detail = typeof result.body?.error === 'string'
@@ -76,7 +77,7 @@ async function runInterfere(opts) {
   });
 }
 
-async function withServer({ workspace: workspaceOpt, entry: entryOpt, port: explicitPort, timeoutMs }, run) {
+async function withServer({ workspace: workspaceOpt, entry: entryOpt, port: explicitPort, timeoutMs, configuration }, run) {
   const workspace = resolve(workspaceOpt ?? process.cwd());
   const attachedPort = await resolveAttachedPort(workspace, explicitPort);
   if (attachedPort !== null) {
@@ -92,6 +93,7 @@ async function withServer({ workspace: workspaceOpt, entry: entryOpt, port: expl
     entry,
     port,
     deadlineAt: Date.now() + timeoutMs,
+    configuration,
   });
 
   try {

@@ -94,6 +94,25 @@ export class SceneDisposal {
   }
 
   /**
+   * Tear down a scratch scene that borrowed built parts from `keepScene`
+   * (e.g. an assembly configuration export rendered beside the live scene).
+   * Only scratch objects that were built fresh (not marked cached) are
+   * destroyed, and every shape wrapper or raw kernel handle still reachable
+   * from `keepScene` (or a registered ShapeKeeper) is spared.
+   */
+  static disposeScratch(scratchScene: Scene, keepScene: Scene): void {
+    const scratchObjects = scratchScene.getAllSceneObjects();
+    const candidates = SceneDisposal.collectShapes(scratchObjects);
+    const survivors = SceneDisposal.collectShapes(keepScene.getAllSceneObjects());
+    for (const obj of scratchObjects) {
+      if (!scratchScene.isCached(obj)) {
+        obj.destroy();
+      }
+    }
+    SceneDisposal.releaseShapes(candidates, survivors);
+  }
+
+  /**
    * Tear down several scenes dropped together. One pass over all of them:
    * a compare moved state maps between scenes by reference, so two scenes
    * can share wrappers and raw handles, and `release` is idempotent per

@@ -187,6 +187,7 @@ async function runShapeExport(format, opts, formatBody, nameSuffix = '') {
   const requested = parseShapeIds(opts.shapes);
   const configurations = parseConfigurationOptions(opts);
   const configurationBody = configurations?.kind === 'one' ? { configuration: configurations.name } : {};
+  const initialConfiguration = !requested && configurations?.kind === 'one' ? configurations.name : undefined;
 
   await withServer(opts, async (ctx) => {
     const extension = `.${format}`;
@@ -243,7 +244,7 @@ async function runShapeExport(format, opts, formatBody, nameSuffix = '') {
     const outPath = resolveOut(opts.out, `${ctx.modelName}${nameSuffix}`, extension);
     writeOutput(outPath, result.buffer, detail);
     printWarnings(result.headers);
-  });
+  }, initialConfiguration);
 }
 
 /**
@@ -459,7 +460,7 @@ async function runPngExport(opts) {
     const png = await capturePng(ctx, opts, body);
     const outPath = resolveOut(opts.out, ctx.modelName, '.png');
     writeOutput(outPath, png, `${body.view.kind === 'named' ? body.view.name : 'current'} view`);
-  });
+  }, configuration?.name);
 }
 
 function screenshotBody(opts) {
@@ -542,7 +543,7 @@ async function waitForUiClient(ctx, opts, url) {
  * Hand `run` a server to export from: the one already serving this workspace,
  * or a fresh one that dies with the command.
  */
-async function withServer(opts, run) {
+async function withServer(opts, run, initialConfiguration) {
   const workspace = resolve(opts.workspace ?? process.cwd());
   const timeoutMs = parseTimeout(opts.timeout);
 
@@ -560,6 +561,7 @@ async function withServer(opts, run) {
     entry,
     port,
     deadlineAt: Date.now() + timeoutMs,
+    configuration: initialConfiguration,
   });
 
   try {

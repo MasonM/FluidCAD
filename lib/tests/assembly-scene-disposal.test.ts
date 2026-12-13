@@ -590,3 +590,74 @@ describe("an assembly render frees the scene it replaces", () => {
     expect(cache.getStats().entries).toBe(8);
   });
 });
+
+describe("scratch assembly borrowing and disposal", () => {
+  setupOC();
+
+  let watch: DisposalWatch | null = null;
+
+  afterEach(() => {
+    watch?.stop();
+    watch = null;
+  });
+
+  it("borrows unchanged parts from the live scene and disposes only freshly built scratch parts", () => {
+    const manager = getSceneManager();
+    const buildModel = (firstLength: number, includeExtra: boolean) => () => {
+      const beam = beamDefinition({ connector: true });
+      const a = insert(beam, { Length: firstLength });
+      const b = insert(beam, { Length: 50 });
+      mate("fastened", a.connectors.top, b.connectors.top);
+      if (includeExtra) {
+        insert(beam, { Length: 30 });
+      }
+    };
+
+    const liveScene = manager.startAssemblyScene();
+    buildModel(100, true)();
+    manager.renderScene(liveScene);
+    expect(errorsOf(liveScene)).toEqual([]);
+
+    const liveObjects = liveScene.getAllSceneObjects();
+    const liveShapes = shapesOf(liveObjects);
+    const liveKeptShapes = shapesOf(subtree(partWith(liveScene, { Length: 50 })));
+    expect(liveShapes.length).toBeGreaterThan(0);
+
+    // Scratch render mimicking a configuration row: Length 100 -> 200, extra omitted, Length 50 unchanged.
+    const scratchScene = manager.startAssemblyScene();
+    buildModel(200, false)();
+    manager.borrowAssemblyParts(liveScene, scratchScene);
+
+    // Unchanged part is cached before render; changed part will rebuild.
+    expect(scratchScene.isCached(partWith(scratchScene, { Length: 50 }))).toBe(true);
+    expect(scratchScene.isCached(partWith(scratchScene, { Length: 200 }))).toBe(false);
+
+    manager.renderScene(scratchScene);
+    expect(errorsOf(scratchScene)).toEqual([]);
+    expect(solidVolume(subtree(partWith(scratchScene, { Length: 200 })))).toBeCloseTo(beamVolume(200), 3);
+    expect(solidVolume(subtree(partWith(scratchScene, { Length: 50 })))).toBeCloseTo(beamVolume(50), 3);
+
+    const scratchFreshObjects = subtree(partWith(scratchScene, { Length: 200 }));
+    const scratchFreshShapes = shapesOf(scratchFreshObjects);
+    const scratchBorrowedObjects = subtree(partWith(scratchScene, { Length: 50 }));
+    expect(scratchFreshShapes.length).toBeGreaterThan(0);
+
+    watch = new DisposalWatch();
+    manager.disposeScratchScene(scratchScene, liveScene);
+    expect(watch.failures()).toEqual([]);
+
+    // Fresh scratch objects destroyed & shapes released; borrowed & live objects untouched.
+    expect(scratchFreshObjects.map(obj => watch!.destroys(obj))).toEqual(scratchFreshObjects.map(() => 1));
+    expect(scratchFreshShapes.every(shape => shape.isReleased())).toBe(true);
+    expect(scratchBorrowedObjects.map(obj => watch!.destroys(obj))).toEqual(scratchBorrowedObjects.map(() => 0));
+    expect(liveObjects.map(obj => watch!.destroys(obj))).toEqual(liveObjects.map(() => 0));
+
+    // Live scene remains completely valid and usable after scratch disposal.
+    expect(releasedIn(liveScene)).toBe(0);
+    expect(destroyedReferences(liveScene)).toEqual([]);
+    expect(liveKeptShapes.every(shape => !shape.isReleased())).toBe(true);
+    expect(solidVolume(subtree(partWith(liveScene, { Length: 100 })))).toBeCloseTo(beamVolume(100), 3);
+    expect(solidVolume(subtree(partWith(liveScene, { Length: 50 })))).toBeCloseTo(beamVolume(50), 3);
+    expect(solidVolume(subtree(partWith(liveScene, { Length: 30 })))).toBeCloseTo(beamVolume(30), 3);
+  });
+});

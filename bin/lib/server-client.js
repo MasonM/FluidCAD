@@ -131,16 +131,17 @@ function isPortFree(port) {
  * once the scene is on the server's shelf; throws (having reaped the child)
  * on init failure, compile error, timeout, or an early exit.
  */
-export async function startEphemeralServer({ workspacePath, entry, port, deadlineAt }) {
+export async function startEphemeralServer({ workspacePath, entry, port, deadlineAt, configuration }) {
   const child = fork(SERVER_ENTRY, [], {
     env: {
       ...process.env,
       FLUIDCAD_SERVER_PORT: String(port),
       FLUIDCAD_WORKSPACE_PATH: workspacePath,
+      // Headless CLI runs do not use call-site breakpoints/edits or consume
+      // IPC scene meshes, so skip V8 sourcemap decoding and heavy IPC payloads.
+      FLUIDCAD_HEADLESS: '1',
     },
-    // Load-bearing: without it the engine's sourceLocations shift by the SSR
-    // transform's line offset, mis-targeting breakpoints and feature edits.
-    execArgv: ['--enable-source-maps'],
+    execArgv: [],
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
   });
 
@@ -189,7 +190,11 @@ export async function startEphemeralServer({ workspacePath, entry, port, deadlin
       throw new Error(`FluidCAD failed to initialize: ${init.error ?? 'unknown error'}`);
     }
 
-    child.send({ type: 'process-file', filePath: entry });
+    child.send({
+      type: 'process-file',
+      filePath: entry,
+      ...(configuration ? { configuration } : {}),
+    });
     const rendered = await waitForIPC(
       child,
       'scene-rendered',
