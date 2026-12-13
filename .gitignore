@@ -13,6 +13,7 @@ ui/dist-lib/
 ui/dist-start/
 launcher/dist/
 .fluidcad/
+.direnv/
 llm-docs/index.json
 llm-docs/api/index.json
 
