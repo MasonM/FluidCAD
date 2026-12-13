@@ -11,7 +11,7 @@ import type { Drawing2D, DrawingEntity, DrawingLayer } from "./drawing.js";
 import { Curves, DRAWING_TOLERANCE_MM } from "./drawing.js";
 import { DrawingCleanup } from "./cleanup.js";
 
-export type { Curve2D, Drawing2D, DrawingBounds, DrawingEntity, DrawingLayer, Vec2 } from "./drawing.js";
+export type { Curve2D, Drawing2D, DrawingBounds, DrawingEntity, DrawingGroup, DrawingLayer, Vec2 } from "./drawing.js";
 export { Curves, DRAWING_LAYERS, DRAWING_TOLERANCE_MM } from "./drawing.js";
 export { DrawingCleanup } from "./cleanup.js";
 export type { DrawingChain, DrawingChainItem } from "./cleanup.js";
@@ -144,12 +144,17 @@ export class DrawingExport {
       try {
         const layers: DrawingLayer[] = ['visible', 'tangent', 'hidden'];
         for (const layer of layers) {
-          for (const edge of edges[layer]) {
-            const projected = EdgeToCurve2D.convert(edge, plane, tolerance);
+          const layerEdges = edges[layer];
+          const layerGroups = edges.groups?.[layer];
+          for (let i = 0; i < layerEdges.length; i++) {
+            const projected = EdgeToCurve2D.convert(layerEdges[i], plane, tolerance);
             if (!projected.curve) {
               continue;
             }
-            raw.push({ layer, curve: projected.curve });
+            const group = layerGroups?.[i];
+            raw.push(group !== undefined
+              ? { layer, curve: projected.curve, group }
+              : { layer, curve: projected.curve });
             if (projected.approximated) {
               approximated++;
             }

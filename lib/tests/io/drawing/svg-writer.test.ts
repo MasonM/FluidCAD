@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
+import { JSDOM } from "jsdom";
 import { SvgWriter } from "../../../io/drawing/svg-writer.js";
 import type { SvgWriterOptions } from "../../../io/drawing/svg-writer.js";
 import { Curves, DRAWING_TOLERANCE_MM } from "../../../io/drawing/drawing.js";
-import type { Curve2D, Drawing2D, DrawingEntity, Vec2 } from "../../../io/drawing/drawing.js";
+import type { Curve2D, Drawing2D, DrawingEntity, DrawingGroup, Vec2 } from "../../../io/drawing/drawing.js";
 import { BSplineCurve2D } from "../../../io/drawing/bspline.js";
 import type { LengthUnit } from "../../../units/units.js";
 import { SvgOracle } from "./svg-oracle.js";
@@ -537,5 +538,116 @@ describe("SvgWriter golden files", () => {
       { layer: 'hidden', curve: { kind: 'circle', center: { x: 1, y: 0.5 }, radius: 0.125 } },
     ];
     await expect(SvgWriter.write(drawingOf(entities, 'in'), { title: 'Front view' })).toMatchFileSnapshot('./golden/inch-hidden.svg');
+  });
+});
+
+describe("SvgWriter groups and metadata", () => {
+  const rect = (x: number, y: number, w: number, h: number, group: string, layer: DrawingEntity['layer'] = 'visible'): DrawingEntity[] => [
+    { layer, group, curve: { kind: 'line', a: { x, y }, b: { x: x + w, y } } },
+    { layer, group, curve: { kind: 'line', a: { x: x + w, y }, b: { x: x + w, y: y + h } } },
+    { layer, group, curve: { kind: 'line', a: { x: x + w, y: y + h }, b: { x, y: y + h } } },
+    { layer, group, curve: { kind: 'line', a: { x, y: y + h }, b: { x, y } } },
+  ];
+
+  it("wraps each group's paths in a <g> with data-* attributes and writes flipped origins and properties in <metadata>", () => {
+    const entities: DrawingEntity[] = [
+      ...rect(0, 0, 20, 10, 'inst-0'),
+      ...rect(20, 0, 15, 25, 'inst-1'),
+      { layer: 'hidden', group: 'inst-0', curve: { kind: 'circle', center: { x: 10, y: 5 }, radius: 2 } },
+    ];
+    const groups: DrawingGroup[] = [
+      {
+        id: 'inst-0',
+        name: 'left side',
+        partName: 'Side',
+        material: 'plywood-3mm',
+        properties: { thickness: 3, kerf: 0.1, label: 'L1', nested: ['a', 'b'] },
+        origin: { x: 0, y: 0 },
+      },
+      {
+        id: 'inst-1',
+        name: 'right side',
+        partName: 'Side',
+        origin: { x: 20, y: 0 },
+      },
+    ];
+    const drawing: Drawing2D = { unit: 'mm', plane: 'top', entities, bounds: Curves.boundsOf(entities), warnings: [], groups };
+    const text = SvgWriter.write(drawing, { title: 'Top view' });
+    // Strict XML parse + SvgOracle check.
+    SvgOracle.parse(text);
+    const doc = new JSDOM(text, { contentType: 'image/svg+xml' }).window.document;
+
+    // Metadata JSON round-trips with flipped SVG coordinates (top = 25).
+    const metaEl = doc.getElementById('fluidcad-export-metadata');
+    expect(metaEl?.localName).toBe('metadata');
+    const meta = JSON.parse(metaEl!.textContent!);
+    expect(meta).toEqual({
+      version: 1,
+      unit: 'mm',
+      plane: 'top',
+      groups: [
+        {
+          id: 'inst-0',
+          name: 'left side',
+          partName: 'Side',
+          material: 'plywood-3mm',
+          properties: { thickness: 3, kerf: 0.1, label: 'L1', nested: ['a', 'b'] },
+          origin: { x: 0, y: 25 },
+          bounds: { min: { x: 0, y: 15 }, max: { x: 20, y: 25 } },
+        },
+        {
+          id: 'inst-1',
+          name: 'right side',
+          partName: 'Side',
+          origin: { x: 20, y: 25 },
+          bounds: { min: { x: 20, y: 0 }, max: { x: 35, y: 25 } },
+        },
+      ],
+    });
+
+    // Touching rectangles at x = 20 stay separate closed loops in their own <g>.
+    const visibleGroups = Array.from(doc.querySelectorAll('g#visible > g'));
+    expect(visibleGroups).toHaveLength(2);
+    expect(visibleGroups[0].getAttribute('data-instance-id')).toBe('inst-0');
+    expect(visibleGroups[0].getAttribute('data-name')).toBe('left side');
+    expect(visibleGroups[0].getAttribute('data-part')).toBe('Side');
+    expect(visibleGroups[0].getAttribute('data-material')).toBe('plywood-3mm');
+    expect(visibleGroups[0].getAttribute('data-origin')).toBe('0 25');
+    expect(visibleGroups[0].querySelectorAll('path')).toHaveLength(1);
+    expect(visibleGroups[0].querySelector('path')!.getAttribute('d')).toBe('M 0 25 L 20 25 L 20 15 L 0 15 Z');
+
+    expect(visibleGroups[1].getAttribute('data-instance-id')).toBe('inst-1');
+    expect(visibleGroups[1].hasAttribute('data-material')).toBe(false);
+    expect(visibleGroups[1].getAttribute('data-origin')).toBe('20 25');
+    expect(visibleGroups[1].querySelector('path')!.getAttribute('d')).toBe('M 20 25 L 35 25 L 35 0 L 20 0 Z');
+
+    // Hidden layer only contains the group that has hidden curves (no empty <g> for inst-1).
+    const hiddenGroups = Array.from(doc.querySelectorAll('g#hidden > g'));
+    expect(hiddenGroups).toHaveLength(1);
+    expect(hiddenGroups[0].getAttribute('data-instance-id')).toBe('inst-0');
+    expect(hiddenGroups[0].querySelectorAll('circle')).toHaveLength(1);
+  });
+
+  it("XML-escapes special characters in names, materials and properties safely", () => {
+    const entities = rect(0, 0, 10, 10, 'inst-0');
+    const groups: DrawingGroup[] = [
+      {
+        id: 'inst-0',
+        name: 'A & "B" <C>',
+        partName: 'Part "1"',
+        material: 'wood<3mm>',
+        properties: { note: 'x < y & z > 0 </metadata>' },
+        origin: { x: 0, y: 0 },
+      },
+    ];
+    const drawing: Drawing2D = { unit: 'mm', entities, bounds: Curves.boundsOf(entities), warnings: [], groups };
+    const text = SvgWriter.write(drawing);
+    const doc = new JSDOM(text, { contentType: 'image/svg+xml' }).window.document;
+    const g = doc.querySelector('g#visible > g')!;
+    expect(g.getAttribute('data-name')).toBe('A & "B" <C>');
+    expect(g.getAttribute('data-part')).toBe('Part "1"');
+    expect(g.getAttribute('data-material')).toBe('wood<3mm>');
+    const meta = JSON.parse(doc.getElementById('fluidcad-export-metadata')!.textContent!);
+    expect(meta.groups[0].properties.note).toBe('x < y & z > 0 </metadata>');
   });
 });

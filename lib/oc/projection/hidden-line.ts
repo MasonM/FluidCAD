@@ -61,6 +61,12 @@ export interface HiddenLineEdges {
   tangent: TopoDS_Edge[];
   /** Sharp edges and outlines behind the model; empty unless asked for. */
   hidden: TopoDS_Edge[];
+  /** Optional parallel group id per edge when input bodies carry `group`. */
+  groups?: {
+    visible: (string | undefined)[];
+    tangent: (string | undefined)[];
+    hidden: (string | undefined)[];
+  };
   dispose(): void;
 }
 

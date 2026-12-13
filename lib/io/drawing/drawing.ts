@@ -1,6 +1,7 @@
 import type { LengthUnit } from "../../units/units.js";
 import { MM_PER_UNIT } from "../../units/units.js";
 import type { StandardPlane } from "../../math/standard-plane.js";
+import type { ParamVal } from "../../param-registry.js";
 import { BSplineCurve2D } from "./bspline.js";
 
 // The 2D drawing model the DXF and SVG writers share. Pure TypeScript: no
@@ -43,9 +44,30 @@ export type DrawingLayer = 'visible' | 'tangent' | 'hidden';
 /** Layers from the one that wins an overlap to the one that yields. */
 export const DRAWING_LAYERS: readonly DrawingLayer[] = ['visible', 'tangent', 'hidden'];
 
-export type DrawingEntity = { layer: DrawingLayer; curve: Curve2D };
+export type DrawingEntity = { layer: DrawingLayer; curve: Curve2D; group?: string };
 
 export type DrawingBounds = { min: Vec2; max: Vec2 };
+
+/**
+ * Identity and metadata of one source part or assembly instance in a drawing.
+ * Entities belonging to it carry `entity.group === group.id`.
+ * `origin` is the part's local origin `(0, 0, 0)` projected onto the drawing
+ * plane, in the drawing's 2D frame (X right, Y up).
+ */
+export interface DrawingGroup {
+  /** Stable identifier within the drawing (assembly `instanceId` or part `id`). */
+  id: string;
+  /** Display name (instance name in an assembly, or part name). */
+  name: string;
+  /** Part template name. */
+  partName: string;
+  /** Assigned material id, when present. */
+  material?: string;
+  /** Custom `property()` values published by the part, when non-empty. */
+  properties?: Record<string, ParamVal>;
+  /** Part-local origin `(0, 0, 0)` in the drawing's 2D frame (X right, Y up). */
+  origin: Vec2;
+}
 
 export interface Drawing2D {
   /** The unit the numbers are in — the document's. */
@@ -58,6 +80,8 @@ export interface Drawing2D {
   bounds: DrawingBounds | null;
   /** What the reader of the file should know: curves approximated by polylines, … */
   warnings: string[];
+  /** Per-part / per-instance metadata when exported from structured parts or an assembly. */
+  groups?: DrawingGroup[];
 }
 
 /**
