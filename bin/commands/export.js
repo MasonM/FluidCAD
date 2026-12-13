@@ -553,8 +553,22 @@ async function withServer(opts, run, initialConfiguration) {
 
   const attachedPort = await resolveAttachedPort(workspace, opts.port);
   if (attachedPort !== null) {
-    const served = await attachedModel(attachedPort, workspace, opts.entry);
-    return run({ mode: 'attached', port: attachedPort, workspace, timeoutMs, file: served.file, modelName: served.modelName });
+    if (opts.port === undefined && opts.entry) {
+      const entry = findEntry(workspace, opts.entry);
+      const summary = await getJson(attachedPort, '/api/scene/summary');
+      const served = summary.ok && typeof summary.body?.file === 'string' ? summary.body.file : null;
+      if (!served || resolve(served) !== entry) {
+        process.stderr.write(
+          `Note: running server on port ${attachedPort} is serving ${served ? basename(served) : 'no model'}, ` +
+            `not ${basename(entry)} — using an ephemeral server.\n`,
+        );
+      } else {
+        return run({ mode: 'attached', port: attachedPort, workspace, timeoutMs, file: served, modelName: modelName(served) });
+      }
+    } else {
+      const served = await attachedModel(attachedPort, workspace, opts.entry);
+      return run({ mode: 'attached', port: attachedPort, workspace, timeoutMs, file: served.file, modelName: served.modelName });
+    }
   }
 
   const entry = findEntry(workspace, opts.entry);

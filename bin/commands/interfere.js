@@ -81,8 +81,21 @@ async function withServer({ workspace: workspaceOpt, entry: entryOpt, port: expl
   const workspace = resolve(workspaceOpt ?? process.cwd());
   const attachedPort = await resolveAttachedPort(workspace, explicitPort);
   if (attachedPort !== null) {
-    await warnIfEntryDiffers(attachedPort, workspace, entryOpt);
-    return run(attachedPort);
+    if (explicitPort === undefined && entryOpt) {
+      const entry = findEntry(workspace, entryOpt);
+      const served = await fetchServedFile(attachedPort);
+      if (!served || resolve(served) !== entry) {
+        process.stderr.write(
+          `Note: running server on port ${attachedPort} is serving ${served ? basename(served) : 'no model'}, ` +
+            `not ${basename(entry)} — using an ephemeral server.\n`,
+        );
+      } else {
+        return run(attachedPort);
+      }
+    } else {
+      await warnIfEntryDiffers(attachedPort, workspace, entryOpt);
+      return run(attachedPort);
+    }
   }
 
   const entry = findEntry(workspace, entryOpt);
@@ -101,6 +114,11 @@ async function withServer({ workspace: workspaceOpt, entry: entryOpt, port: expl
   } finally {
     server.kill();
   }
+}
+
+async function fetchServedFile(port) {
+  const summary = await getJson(port, '/api/scene/summary');
+  return summary.ok && typeof summary.body?.file === 'string' ? summary.body.file : null;
 }
 
 async function resolveAttachedPort(workspace, explicitPort) {
