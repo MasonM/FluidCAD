@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { JSDOM } from "jsdom";
 import type { TopoDS_Shape } from "ocjs-fluidcad";
 import { setupOC, render } from "../setup.js";
 import { getOC } from "../../oc/init.js";
@@ -7,6 +8,7 @@ import { getSceneManager, getCurrentScene } from "../../scene-manager.js";
 import sketch from "../../core/sketch.js";
 import extrude from "../../core/extrude.js";
 import part from "../../core/part.js";
+import property from "../../core/property.js";
 import insert from "../../core/insert.js";
 import { DrawingExport } from "../../io/drawing/index.js";
 import type { Curve2D, Drawing2D, DrawingLayer, Vec2, ViewBody, ViewStats } from "../../io/drawing/index.js";
@@ -299,17 +301,18 @@ describe("assembly drawing — export", () => {
     getSceneManager().startScene();
     getSceneManager().startAssemblyScene();
     const plate = part("plate", () => {
+      property("Thickness", "thickness", 3);
       sketch("xy", () => { testRect(30, 10); });
       extrude(3);
-    });
+    }).material("plywood-3mm");
     const wall = part("wall", () => {
-      sketch("xy", () => { testRect(20, 15); });
+      sketch("xy", () => { testRect(20, 15, { at: [-5, -2] }); });
       extrude(3);
-    });
-    insert(plate);
+    }).material("acrylic-3mm");
+    const p = insert(plate).name("base plate");
     // Rotated upright in 3D and overlapping plate in XY — flat mode ignores 3D pose & occlusion.
-    insert(wall).rotate("x", 90).translate(5, 5, 3);
-    insert(wall).rotate("y", 90).translate(0, 0, 10);
+    const w1 = insert(wall).name("wall A").rotate("x", 90).translate(5, 5, 3);
+    const w2 = insert(wall).name("wall B").rotate("y", 90).translate(0, 0, 10);
     render();
 
     const outcome = exportCurrent({ format: 'svg', plane: 'top', flat: true, spacing: 4 });
@@ -319,7 +322,157 @@ describe("assembly drawing — export", () => {
     expect(svg).not.toContain('<g id="hidden"');
     // Width = max(30, 20, 20) = 30; Height = 10 + 4 + 15 + 4 + 15 = 48; default margin = 5 mm -> 40 x 58
     expect(svg).toMatch(/viewBox="-5 -5 40 58"/);
-    // 3 separate non-overlapping closed rectangular paths
+    // 3 separate non-overlapping closed rectangular paths, each wrapped in its own instance <g>
     expect(svg.match(/<path /g)?.length).toBe(3);
+
+    const doc = new JSDOM(svg, { contentType: 'image/svg+xml' }).window.document;
+    const meta = JSON.parse(doc.getElementById('fluidcad-export-metadata')!.textContent!);
+    // Total drawing Y spans [0, 48] (top = 48).
+    // plate: local [0..30, 0..10] -> placed at y [0..10], local origin (0,0) -> (0,0) -> SVG (0, 48).
+    // wall A: local [-5..15, -2..13] -> shifted by (+5, +16) to y [14..29], local origin (0,0) -> (5, 16) -> SVG (5, 32).
+    // wall B: local [-5..15, -2..13] -> shifted by (+5, +35) to y [33..48], local origin (0,0) -> (5, 35) -> SVG (5, 13).
+    expect(meta.groups).toEqual([
+      {
+        id: p.record.instanceId,
+        name: 'base plate',
+        partName: 'plate',
+        material: 'plywood-3mm',
+        properties: { thickness: 3 },
+        origin: { x: 0, y: 48 },
+        bounds: { min: { x: 0, y: 38 }, max: { x: 30, y: 48 } },
+      },
+      {
+        id: w1.record.instanceId,
+        name: 'wall A',
+        partName: 'wall',
+        material: 'acrylic-3mm',
+        origin: { x: 5, y: 32 },
+        bounds: { min: { x: 0, y: 19 }, max: { x: 20, y: 34 } },
+      },
+      {
+        id: w2.record.instanceId,
+        name: 'wall B',
+        partName: 'wall',
+        material: 'acrylic-3mm',
+        origin: { x: 5, y: 13 },
+        bounds: { min: { x: 0, y: 0 }, max: { x: 20, y: 15 } },
+      },
+    ]);
+    const groups = Array.from(doc.querySelectorAll('g#visible > g')) as any[];
+    expect(groups).toHaveLength(3);
+    expect(groups.map((g) => g.getAttribute('data-origin'))).toEqual(['0 48', '5 32', '5 13']);
+  });
+
+  it("preserves instance identity, material, property() metadata and projected local origin in assembly SVGs", () => {
+    getSceneManager().startScene();
+    getSceneManager().startAssemblyScene();
+    const side = part("SidePanel", () => {
+      property("Thickness", "thickness", 3);
+      property("Kerf", "kerf", 0.12);
+      property("Laser Ops", "ops", ["cut", "engrave"]);
+      sketch("xy", () => { testRect(20, 10); });
+      extrude(3);
+    }).material("plywood-3mm");
+    const cap = part("Cap", () => {
+      sketch("xy", () => { testRect(15, 15); });
+      extrude(5);
+    }).material("acrylic-5mm");
+
+    const left = insert(side).name("left panel");
+    const right = insert(side).name("right panel").translate(30, 10, 0);
+    const topCap = insert(cap).translate(0, 25, 0);
+    render();
+
+    const outcome = exportCurrent({ format: 'svg', plane: 'top' });
+    const doc = new JSDOM(outcome.data as string, { contentType: 'image/svg+xml' }).window.document;
+
+    // Metadata carries every instance's identity, material, properties and flipped local origin.
+    // Total Y spans [0, 40] (top = 40), so flipped y = 40 - y.
+    const meta = JSON.parse(doc.getElementById('fluidcad-export-metadata')!.textContent!);
+    expect(meta.version).toBe(1);
+    expect(meta.unit).toBe('mm');
+    expect(meta.plane).toBe('top');
+    expect(meta.groups).toEqual([
+      {
+        id: left.record.instanceId,
+        name: 'left panel',
+        partName: 'SidePanel',
+        material: 'plywood-3mm',
+        properties: { thickness: 3, kerf: 0.12, ops: ['cut', 'engrave'] },
+        origin: { x: 0, y: 40 },
+        bounds: { min: { x: 0, y: 30 }, max: { x: 20, y: 40 } },
+      },
+      {
+        id: right.record.instanceId,
+        name: 'right panel',
+        partName: 'SidePanel',
+        material: 'plywood-3mm',
+        properties: { thickness: 3, kerf: 0.12, ops: ['cut', 'engrave'] },
+        origin: { x: 30, y: 30 },
+        bounds: { min: { x: 30, y: 20 }, max: { x: 50, y: 30 } },
+      },
+      {
+        id: topCap.record.instanceId,
+        name: 'Cap',
+        partName: 'Cap',
+        material: 'acrylic-5mm',
+        origin: { x: 0, y: 15 },
+        bounds: { min: { x: 0, y: 0 }, max: { x: 15, y: 15 } },
+      },
+    ]);
+
+    // Visible layer wraps each instance in its own <g> with matching data-* attributes.
+    const groups = Array.from(doc.querySelectorAll('g#visible > g')) as any[];
+    expect(groups).toHaveLength(3);
+    expect(groups.map((g) => g.getAttribute('data-instance-id'))).toEqual([
+      left.record.instanceId, right.record.instanceId, topCap.record.instanceId,
+    ]);
+    expect(groups.map((g) => g.getAttribute('data-material'))).toEqual([
+      'plywood-3mm', 'plywood-3mm', 'acrylic-5mm',
+    ]);
+    expect(groups.map((g) => g.getAttribute('data-origin'))).toEqual([
+      '0 40', '30 30', '0 15',
+    ]);
+
+    // Non-top plane ('front' = XZ) projects world (x, y, z) → (x, z) and flips around max Z (5).
+    const front = exportCurrent({ format: 'svg', plane: 'front' });
+    const frontDoc = new JSDOM(front.data as string, { contentType: 'image/svg+xml' }).window.document;
+    const frontMeta = JSON.parse(frontDoc.getElementById('fluidcad-export-metadata')!.textContent!);
+    expect(frontMeta.plane).toBe('front');
+    expect(frontMeta.groups.map((g: { origin: Vec2 }) => g.origin)).toEqual([
+      { x: 0, y: 5 }, { x: 30, y: 5 }, { x: 0, y: 5 },
+    ]);
+  });
+
+  it("preserves part identity, material, properties and local origin when exporting a part() scene to SVG", () => {
+    getSceneManager().startScene();
+    part("BasePlate", () => {
+      property("Thickness", "thickness", 4);
+      sketch("xy", () => { testRect(25, 15); });
+      extrude(4);
+    }).material("birch-4mm");
+    render();
+
+    const scene = getCurrentScene();
+    const shapeIds = scene.getAllSceneObjects()
+      .flatMap((o) => o.getAddedShapes())
+      .filter((s) => s.isBody())
+      .map((s) => s.id);
+    const result = getSceneManager().exportShapes(scene, shapeIds, { format: 'svg', plane: 'top' });
+    const doc = new JSDOM(result.data as string, { contentType: 'image/svg+xml' }).window.document;
+    const meta = JSON.parse(doc.getElementById('fluidcad-export-metadata')!.textContent!);
+    expect(meta.groups).toHaveLength(1);
+    expect(meta.groups[0]).toMatchObject({
+      name: 'BasePlate',
+      partName: 'BasePlate',
+      material: 'birch-4mm',
+      properties: { thickness: 4 },
+      origin: { x: 0, y: 15 },
+      bounds: { min: { x: 0, y: 0 }, max: { x: 25, y: 15 } },
+    });
+    const g = doc.querySelector('g#visible > g')!;
+    expect(g.getAttribute('data-name')).toBe('BasePlate');
+    expect(g.getAttribute('data-material')).toBe('birch-4mm');
+    expect(g.getAttribute('data-origin')).toBe('0 15');
   });
 });

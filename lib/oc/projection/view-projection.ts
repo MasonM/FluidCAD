@@ -24,6 +24,8 @@ import type { VisibilityStats } from "./edge-visibility.js";
 export interface ViewBody extends ViewShape {
   /** Where the body sits in the world, in the document's unit; where it is when left out. */
   pose?: Pose;
+  /** Optional group id (e.g. assembly instanceId or part id) carried onto the projected edges. */
+  group?: string;
 }
 
 /** How a view was computed, for the benchmarks. */
@@ -92,22 +94,29 @@ export class ViewProjection {
       bodies: bodies.length, views: 0, triangles: 0, curvesMs: 0, meshMs: 0, visibilityMs: 0,
       pieces: 0, crossings: 0, lookups: 0, exactRays: 0,
     };
+    const trackGroups = bodies.some((body) => body.group !== undefined);
     const edges: HiddenLineEdges & { stats: ViewStats } = {
       visible: [],
       tangent: [],
       hidden: [],
+      ...(trackGroups ? { groups: { visible: [], tangent: [], hidden: [] } } : {}),
       stats,
       dispose() {
         Explorer.deleteAll([...this.visible, ...this.tangent, ...this.hidden]);
         this.visible = [];
         this.tangent = [];
         this.hidden = [];
+        if (this.groups) {
+          this.groups.visible = [];
+          this.groups.tangent = [];
+          this.groups.hidden = [];
+        }
       },
     };
 
     const frame = new ViewFrame(plane);
     const models = new Map<TopoDS_Shape, ShapeModel>();
-    const pieces: { piece: ViewPiece; smooth: boolean }[] = [];
+    const pieces: { piece: ViewPiece; smooth: boolean; group?: string }[] = [];
     const locations: TopLoc_Location[] = [];
     try {
       // 1. Each shape's curves, shared between copies seen from one direction.
@@ -158,10 +167,10 @@ export class ViewProjection {
         };
         const curves = placement.curves!;
         for (const edge of [...curves.sharp, ...curves.outline]) {
-          pieces.push({ piece: new ViewPiece(placed(edge), frame), smooth: false });
+          pieces.push({ piece: new ViewPiece(placed(edge), frame), smooth: false, group: body.group });
         }
         for (const edge of curves.smooth) {
-          pieces.push({ piece: new ViewPiece(placed(edge), frame), smooth: true });
+          pieces.push({ piece: new ViewPiece(placed(edge), frame), smooth: true, group: body.group });
         }
       });
       let count = 0;
@@ -191,7 +200,7 @@ export class ViewProjection {
           return owner.placement.model!.isCovered(owner.face, owner.placement.toLocal(point), owner.placement.localNormal);
         },
       }, Math.max(0, ...bands));
-      for (const { piece, smooth } of pieces) {
+      for (const { piece, smooth, group } of pieces) {
         const stretches = visibility.stretchesOf(piece);
         // A covered crease or outline is a hidden line; a covered smooth edge is nothing.
         const layerOf = (hidden: boolean) => (!hidden ? (smooth ? 'tangent' : 'visible') : !smooth && options.hidden ? 'hidden' : null);
@@ -200,6 +209,7 @@ export class ViewProjection {
           const layer = layerOf(stretches[0].hidden);
           if (layer) {
             edges[layer].push(piece.edge);
+            edges.groups?.[layer].push(group);
           } else {
             piece.edge.delete();
           }
@@ -210,6 +220,7 @@ export class ViewProjection {
           const trimmed = layer ? ViewProjection.trimmed(piece.edge, stretch.from, stretch.to) : null;
           if (layer && trimmed) {
             edges[layer].push(trimmed);
+            edges.groups?.[layer].push(group);
           }
         }
         piece.edge.delete();

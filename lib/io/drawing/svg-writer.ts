@@ -1,6 +1,6 @@
 import type { LengthUnit } from "../../units/units.js";
 import { MM_PER_UNIT } from "../../units/units.js";
-import type { Curve2D, Drawing2D, DrawingLayer, Vec2 } from "./drawing.js";
+import type { Curve2D, Drawing2D, DrawingEntity, DrawingGroup, DrawingLayer, Vec2 } from "./drawing.js";
 import { Curves, DRAWING_LAYERS, DRAWING_TOLERANCE_MM } from "./drawing.js";
 import { BSplineCurve2D } from "./bspline.js";
 import { DrawingCleanup } from "./cleanup.js";
@@ -136,7 +136,15 @@ export class SvgWriter {
       `  <title>${SvgWriter.escape(options.title ?? 'Drawing')}</title>`,
     ];
 
+    const groups = drawing.groups && drawing.groups.length > 0 ? drawing.groups : null;
+    if (groups) {
+      lines.push(
+        `  <metadata id="fluidcad-export-metadata">${SvgWriter.escape(SvgWriter.metadataJson(drawing, groups, flip, n))}</metadata>`,
+      );
+    }
+
     const chains = DrawingCleanup.chain(drawing.entities, tolerance);
+    const groupsById = groups ? new Map(groups.map((g) => [g.id, g])) : null;
     // Painted back to front: what is visible goes on last.
     for (const layer of [...DRAWING_LAYERS].reverse()) {
       const ofLayer = chains.filter((chain) => chain.layer === layer);
@@ -152,8 +160,35 @@ export class SvgWriter {
         + ` fill="none" stroke="${LAYER_STROKES[layer]}" stroke-width="${n(layerStroke)}"`
         + ` stroke-linecap="round" stroke-linejoin="round"${dash}>`,
       );
-      for (const chain of ofLayer) {
-        lines.push(`    ${SvgWriter.element(chain, flip, tolerance, n)}`);
+      if (!groupsById) {
+        for (const chain of ofLayer) {
+          lines.push(`    ${SvgWriter.element(chain, flip, tolerance, n)}`);
+        }
+      } else {
+        const byGroup = new Map<string, DrawingChain[]>();
+        for (const chain of ofLayer) {
+          if (chain.group === undefined || !groupsById.has(chain.group)) {
+            lines.push(`    ${SvgWriter.element(chain, flip, tolerance, n)}`);
+            continue;
+          }
+          const list = byGroup.get(chain.group);
+          if (list) {
+            list.push(chain);
+          } else {
+            byGroup.set(chain.group, [chain]);
+          }
+        }
+        for (const group of groups!) {
+          const groupChains = byGroup.get(group.id);
+          if (!groupChains || groupChains.length === 0) {
+            continue;
+          }
+          lines.push(`    ${SvgWriter.groupOpenTag(group, flip, n)}`);
+          for (const chain of groupChains) {
+            lines.push(`      ${SvgWriter.element(chain, flip, tolerance, n)}`);
+          }
+          lines.push('    </g>');
+        }
       }
       lines.push('  </g>');
     }
@@ -181,6 +216,74 @@ export class SvgWriter {
 
   private static escape(text: string): string {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  private static escapeAttr(text: string): string {
+    return SvgWriter.escape(text)
+      .replace(/"/g, '&quot;')
+      .replace(/\r/g, '&#13;')
+      .replace(/\n/g, '&#10;');
+  }
+
+  private static groupOpenTag(group: DrawingGroup, flip: Flip, n: Format): string {
+    const origin = flip(group.origin);
+    const attrs: string[] = [
+      `data-instance-id="${SvgWriter.escapeAttr(group.id)}"`,
+      `data-name="${SvgWriter.escapeAttr(group.name)}"`,
+      `data-part="${SvgWriter.escapeAttr(group.partName)}"`,
+    ];
+    if (group.material !== undefined) {
+      attrs.push(`data-material="${SvgWriter.escapeAttr(group.material)}"`);
+    }
+    attrs.push(`data-origin="${n(origin.x)} ${n(origin.y)}"`);
+    return `<g ${attrs.join(' ')}>`;
+  }
+
+  private static metadataJson(
+    drawing: Drawing2D,
+    groups: readonly DrawingGroup[],
+    flip: Flip,
+    n: Format,
+  ): string {
+    const byGroup = new Map<string, DrawingEntity[]>();
+    for (const entity of drawing.entities) {
+      if (entity.group === undefined) {
+        continue;
+      }
+      const list = byGroup.get(entity.group);
+      if (list) {
+        list.push(entity);
+      } else {
+        byGroup.set(entity.group, [entity]);
+      }
+    }
+    const payload = {
+      version: 1,
+      unit: drawing.unit,
+      ...(drawing.plane !== undefined ? { plane: drawing.plane } : {}),
+      groups: groups.map((group) => {
+        const origin = flip(group.origin);
+        const rawBounds = Curves.boundsOf(byGroup.get(group.id) ?? []);
+        const bounds = rawBounds
+          ? {
+              min: { x: Number(n(rawBounds.min.x)), y: Number(n(flip(rawBounds.max).y)) },
+              max: { x: Number(n(rawBounds.max.x)), y: Number(n(flip(rawBounds.min).y)) },
+            }
+          : null;
+        return {
+          id: group.id,
+          name: group.name,
+          partName: group.partName,
+          ...(group.material !== undefined ? { material: group.material } : {}),
+          ...(group.properties !== undefined && Object.keys(group.properties).length > 0
+            ? { properties: group.properties }
+            : {}),
+          origin: { x: Number(n(origin.x)), y: Number(n(origin.y)) },
+          bounds,
+        };
+      }),
+    };
+    return JSON.stringify(payload);
   }
 
   // ─── Elements ───────────────────────────────────────────────────────────

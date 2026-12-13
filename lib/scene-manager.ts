@@ -101,6 +101,8 @@ import type { WorldBounds } from "./oc/shape-interference.js";
 import { MeshBuilder } from "./rendering/mesh-builder.js";
 import { ColoredBodies, type ColoredBody } from "./common/colored-body.js";
 import type { BodyShape } from "./common/body-shape.js";
+import type { SceneObject } from "./common/scene-object.js";
+import { Part } from "./features/part.js";
 import type { SceneObjectMesh } from "./rendering/scene.js";
 import type {
   ApplyFeatureKind, ApplyFeatureSynthesis, ExplainResult, PickChain, PickRef,
@@ -626,16 +628,41 @@ class SceneManager {
     // final state, scope-less). Curves are construction geometry and are
     // never exported.
     const bodies: ColoredBody<BodyShape>[] = [];
+    const owners: (Part | null)[] = [];
     for (const obj of scene.getAllSceneObjects()) {
       for (const shape of obj.getAddedShapes()) {
         if (shapeIds.includes(shape.id) && shape.isBody()) {
           bodies.push(ColoredBodies.fromHolder(obj, shape as BodyShape));
+          owners.push(enclosingPart(obj));
         }
       }
     }
 
     if (bodies.length === 0) {
       throw new BuildError('Nothing to export: no solid or surface matches.', 'Pick a solid or a surface to export.');
+    }
+
+    if (options.format === 'svg' && owners.some((part) => part !== null)) {
+      const entries = bodies.map((body, index) => {
+        const part = owners[index];
+        if (!part) {
+          return { body };
+        }
+        const material = part.getMaterial() ?? undefined;
+        const propValues = part.getPropertyValues();
+        const properties = Object.keys(propValues).length > 0 ? propValues : undefined;
+        return {
+          body,
+          part: {
+            id: part.id,
+            name: part.partName,
+            partName: part.partName,
+            ...(material !== undefined ? { material } : {}),
+            ...(properties !== undefined ? { properties } : {}),
+          },
+        };
+      });
+      return FileExport.exportGroupedDrawing(entries, { ...options, unit: options.unit ?? scene.unit });
     }
 
     // The shapes' numbers are in the scene's unit unless the caller asserts otherwise.
@@ -938,6 +965,17 @@ function withBoundary<T>(
 
 /** A feature that holds a face or an edge in one of its buckets (see SceneManager.getShapeOwners). */
 export type ShapeOwner = { id: string; type: string; uniqueType: string; name: string };
+
+function enclosingPart(obj: SceneObject): Part | null {
+  let current: SceneObject | null = obj;
+  while (current) {
+    if (current instanceof Part) {
+      return current;
+    }
+    current = current.getParent();
+  }
+  return null;
+}
 
 function findShapeById(scene: Scene, shapeId: string) {
   for (const obj of scene.getAllSceneObjects()) {

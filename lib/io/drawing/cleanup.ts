@@ -13,7 +13,7 @@ export type DrawingChainItem = { curve: Curve2D; reversed: boolean };
  * (walked counter-clockwise). A circle or any other curve that closes on
  * itself is a loop of one.
  */
-export type DrawingChain = { layer: DrawingLayer; closed: boolean; items: DrawingChainItem[] };
+export type DrawingChain = { layer: DrawingLayer; group?: string; closed: boolean; items: DrawingChainItem[] };
 
 /** A stretch of a carrier (a line's abscissa, a circle's angle), with what its two ends came from. */
 type Span<T> = { lo: number; hi: number; loTag: T; hiTag: T };
@@ -48,7 +48,9 @@ export class DrawingCleanup {
     for (const entity of entities) {
       const curve = DrawingCleanup.canonicalize(entity.curve, tolerance);
       if (curve) {
-        canonical.push({ layer: entity.layer, curve });
+        canonical.push(entity.group !== undefined
+          ? { layer: entity.layer, curve, group: entity.group }
+          : { layer: entity.layer, curve });
       }
     }
     const merged = DrawingCleanup.mergeOverlaps(canonical, tolerance);
@@ -61,7 +63,9 @@ export class DrawingCleanup {
         const curve = item.reversed && item.curve.kind === 'line'
           ? { kind: 'line' as const, a: item.curve.b, b: item.curve.a }
           : item.curve;
-        ordered.push({ layer: chain.layer, curve });
+        ordered.push(chain.group !== undefined
+          ? { layer: chain.layer, curve, group: chain.group }
+          : { layer: chain.layer, curve });
       }
     }
     return ordered;
@@ -145,6 +149,29 @@ export class DrawingCleanup {
    * direction.
    */
   static mergeOverlaps(entities: readonly DrawingEntity[], tolerance: number): DrawingEntity[] {
+    if (!entities.some((e) => e.group !== undefined)) {
+      return DrawingCleanup.mergeFlatOverlaps(entities, tolerance);
+    }
+    const byGroup = new Map<string | undefined, DrawingEntity[]>();
+    for (const entity of entities) {
+      const list = byGroup.get(entity.group);
+      if (list) {
+        list.push(entity);
+      } else {
+        byGroup.set(entity.group, [entity]);
+      }
+    }
+    const merged: DrawingEntity[] = [];
+    for (const group of [...byGroup.keys()].sort(DrawingCleanup.compareGroupKeys)) {
+      const groupMerged = DrawingCleanup.mergeFlatOverlaps(byGroup.get(group)!, tolerance);
+      for (const entity of groupMerged) {
+        merged.push(group !== undefined ? { ...entity, group } : entity);
+      }
+    }
+    return merged;
+  }
+
+  private static mergeFlatOverlaps(entities: readonly DrawingEntity[], tolerance: number): DrawingEntity[] {
     const sorted = [...entities].sort(DrawingCleanup.compareEntities);
     const lines = sorted.filter((e) => e.curve.kind === 'line');
     const arcs = sorted.filter((e) => e.curve.kind === 'circle' || e.curve.kind === 'arc');
@@ -159,20 +186,58 @@ export class DrawingCleanup {
   }
 
   /**
-   * The entities joined into chains — per layer, by shared end points — and
-   * the chains in their written order: by layer, then by where their bounds
-   * start (bottom first, then left). The input's own order never shows.
+   * The entities joined into chains — per layer (and per group when groups are
+   * present), by shared end points — and the chains in their written order:
+   * by layer, then by where their bounds start (bottom first, then left). The
+   * input's own order never shows.
    */
   static chain(entities: readonly DrawingEntity[], tolerance: number): DrawingChain[] {
+    const hasGroups = entities.some((e) => e.group !== undefined);
     const chains: DrawingChain[] = [];
     for (const layer of DRAWING_LAYERS) {
-      const curves = entities.filter((e) => e.layer === layer).sort(DrawingCleanup.compareEntities).map((e) => e.curve);
-      const ofLayer = DrawingCleanup.chainLayer(layer, curves, tolerance);
-      const keyed = ofLayer.map((chain) => ({ chain, key: DrawingCleanup.chainKey(chain) }));
-      keyed.sort((p, q) => DrawingCleanup.compareNumbers(p.key, q.key));
-      chains.push(...keyed.map((k) => k.chain));
+      const ofLayerEntities = entities.filter((e) => e.layer === layer);
+      if (!hasGroups) {
+        const curves = ofLayerEntities.sort(DrawingCleanup.compareEntities).map((e) => e.curve);
+        const ofLayer = DrawingCleanup.chainLayer(layer, curves, tolerance);
+        const keyed = ofLayer.map((chain) => ({ chain, key: DrawingCleanup.chainKey(chain) }));
+        keyed.sort((p, q) => DrawingCleanup.compareNumbers(p.key, q.key));
+        chains.push(...keyed.map((k) => k.chain));
+        continue;
+      }
+      const byGroup = new Map<string | undefined, DrawingEntity[]>();
+      for (const entity of ofLayerEntities) {
+        const list = byGroup.get(entity.group);
+        if (list) {
+          list.push(entity);
+        } else {
+          byGroup.set(entity.group, [entity]);
+        }
+      }
+      for (const group of [...byGroup.keys()].sort(DrawingCleanup.compareGroupKeys)) {
+        const curves = byGroup.get(group)!.sort(DrawingCleanup.compareEntities).map((e) => e.curve);
+        const ofGroup = DrawingCleanup.chainLayer(layer, curves, tolerance);
+        const keyed = ofGroup.map((chain) => ({
+          chain: group !== undefined ? { ...chain, group } : chain,
+          key: DrawingCleanup.chainKey(chain),
+        }));
+        keyed.sort((p, q) => DrawingCleanup.compareNumbers(p.key, q.key));
+        chains.push(...keyed.map((k) => k.chain));
+      }
     }
     return chains;
+  }
+
+  private static compareGroupKeys(a: string | undefined, b: string | undefined): number {
+    if (a === b) {
+      return 0;
+    }
+    if (a === undefined) {
+      return -1;
+    }
+    if (b === undefined) {
+      return 1;
+    }
+    return a < b ? -1 : 1;
   }
 
   // ─── Lines ──────────────────────────────────────────────────────────────

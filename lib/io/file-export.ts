@@ -5,9 +5,11 @@ import type { Solid } from "../common/solid.js";
 import { BuildError } from "../common/build-error.js";
 import { unitFactor } from "../units/units.js";
 import type { LengthUnit } from "../units/units.js";
-import { standardPlaneView } from "../math/plane.js";
+import { standardPlaneView, toPlane } from "../math/plane.js";
+import { Point } from "../math/point.js";
+import type { ParamVal } from "../param-registry.js";
 import { DrawingExport, DxfWriter, SvgWriter } from "./drawing/index.js";
-import type { Drawing2D, DrawingExportOptions } from "./drawing/index.js";
+import type { Drawing2D, DrawingExportOptions, DrawingGroup, ViewBody } from "./drawing/index.js";
 
 /** The options of a 3D export: the bodies themselves, as B-rep (STEP) or mesh (STL). */
 export interface SolidExportOptions {
@@ -84,6 +86,69 @@ export class FileExport {
     const result: ExportResult = FileExport.isDrawing(options)
       ? FileExport.exportDrawing(solids, options)
       : FileExport.exportStl(solids, options);
+    if (dropped === 0) {
+      return result;
+    }
+    const note = `${dropped} surface${dropped === 1 ? '' : 's'} left out: a surface encloses no volume.`;
+    return { ...result, warnings: [...(result.warnings ?? []), note] };
+  }
+
+  /** Part-level metadata attached to a body when exporting grouped SVGs from a part scene. */
+  static exportGroupedDrawing(
+    entries: {
+      body: ColoredBody<BodyShape>;
+      part?: { id: string; name: string; partName: string; material?: string; properties?: Record<string, ParamVal> };
+    }[],
+    options: DrawingExportOptions,
+  ): ExportResult {
+    if (entries.length === 0) {
+      throw new BuildError('Nothing to export: no solid or surface matches.', 'Pick a solid or a surface to export.');
+    }
+    const solidEntries = entries.filter((entry): entry is {
+      body: ColoredBody<Solid>;
+      part?: { id: string; name: string; partName: string; material?: string; properties?: Record<string, ParamVal> };
+    } => entry.body.body.isSolid());
+    const dropped = entries.length - solidEntries.length;
+    if (solidEntries.length === 0) {
+      const format = options.format.toUpperCase();
+      throw new BuildError(
+        `${format} cannot hold a surface: a surface encloses no volume.`,
+        'Export surfaces as STEP, or make solids of them with thicken(t, s).',
+      );
+    }
+
+    const plane = toPlane(options.plane);
+    const origin2d = plane.worldToLocal(new Point(0, 0, 0));
+    const groupsById = new Map<string, DrawingGroup>();
+    const viewBodies: ViewBody[] = [];
+    for (const { body, part } of solidEntries) {
+      if (part && !groupsById.has(part.id)) {
+        groupsById.set(part.id, {
+          id: part.id,
+          name: part.name,
+          partName: part.partName,
+          ...(part.material !== undefined ? { material: part.material } : {}),
+          ...(part.properties !== undefined ? { properties: part.properties } : {}),
+          origin: { x: origin2d.x, y: origin2d.y },
+        });
+      }
+      viewBodies.push({
+        shape: body.body.getShape(),
+        renderSeams: body.body.getRenderSeams(),
+        ...(part ? { group: part.id } : {}),
+      });
+    }
+
+    const drawing = DrawingExport.fromBodies(viewBodies, {
+      plane: options.plane,
+      hiddenLines: options.hiddenLines,
+      tangentEdges: options.tangentEdges,
+      unit: options.unit ?? 'mm',
+    });
+    if (groupsById.size > 0) {
+      drawing.groups = [...groupsById.values()];
+    }
+    const result = FileExport.writeDrawing(drawing, options, 'export');
     if (dropped === 0) {
       return result;
     }
